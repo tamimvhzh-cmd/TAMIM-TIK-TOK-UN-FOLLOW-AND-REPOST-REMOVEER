@@ -311,7 +311,13 @@ private fun TamimAppRoot() {
                                     reposts = reposts,
                                     queueState = repostQueue,
                                     onConnectClick = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_REPOST) },
-                                    onScanClick = { openBrowser(TIKTOK_PROFILE_URL, WebViewMode.CONNECT_REPOST) },
+                                    onScanClick = {
+                                        val handle = account.username.trim().removePrefix("@")
+                                        val target = if (handle.isNotBlank() && handle != "tiktok_user") {
+                                            "https://www.tiktok.com/@$handle"
+                                        } else TIKTOK_PROFILE_URL
+                                        openBrowser(target, WebViewMode.CONNECT_REPOST)
+                                    },
                                     onClearClick = { vm.startRepostQueue() },
                                     onPauseResume = { vm.pauseResumeRepostQueue() },
                                     onCancelQueue = { vm.cancelRepostQueue() },
@@ -340,7 +346,13 @@ private fun TamimAppRoot() {
                                     following = following,
                                     queueState = followQueue,
                                     onConnectClick = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_FOLLOW) },
-                                    onScanClick = { openBrowser(TIKTOK_PROFILE_URL, WebViewMode.CONNECT_FOLLOW) },
+                                    onScanClick = {
+                                        val handle = account.username.trim().removePrefix("@")
+                                        val target = if (handle.isNotBlank() && handle != "tiktok_user") {
+                                            "https://www.tiktok.com/@$handle"
+                                        } else TIKTOK_PROFILE_URL
+                                        openBrowser(target, WebViewMode.CONNECT_FOLLOW)
+                                    },
                                     onClearClick = { vm.startFollowQueue() },
                                     onPauseResume = { vm.pauseResumeFollowQueue() },
                                     onCancelQueue = { vm.cancelFollowQueue() },

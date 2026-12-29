@@ -3,7 +3,9 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Message
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -30,27 +32,33 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RepeatOn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,11 +69,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import com.example.data.FollowingCategory
 import com.example.data.ParsedRepostEntry
 import com.example.data.ParsedTikTokEntry
@@ -84,6 +96,7 @@ import com.example.ui.theme.PearlPinkGlint
 import com.example.ui.theme.SafeEmerald
 import com.example.ui.theme.WarningCoral
 import com.example.ui.theme.WarningCoralContainer
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 const val TIKTOK_EMAIL_LOGIN_URL = "https://www.tiktok.com/login/phone-or-email/email"
@@ -109,6 +122,17 @@ private fun buildCleanMobileUserAgent(context: Context): String {
     }
 }
 
+private fun applyRequestedWithHeaderRemoval(settings: WebSettings) {
+    try {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            // Prevents leaking the Android app package name in X-Requested-With HTTP headers
+            WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+        }
+    } catch (_: Exception) {
+        // Ignore gracefully if the device WebView provider lacks this feature
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TikTokFullScreenBrowser(
@@ -117,13 +141,20 @@ fun TikTokFullScreenBrowser(
     onClose: () -> Unit,
     onExtracted: (ExtractedTikTokProfile, Boolean /* returnToApp */) -> Unit
 ) {
+    val context = LocalContext.current
+    val startsOnLogin = remember(initialUrl) { initialUrl.contains("/login", ignoreCase = true) }
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl) }
     var pageProgress by remember { mutableIntStateOf(0) }
     var hasLoginCookie by remember { mutableStateOf(hasTikTokSessionCookie()) }
     var autoReturned by remember { mutableStateOf(false) }
-    var desktopMode by remember { mutableStateOf(false) }
+    // Default to Desktop UA on login pages because TikTok's mobile web /login blocks Android WebViews
+    var desktopMode by remember { mutableStateOf(startsOnLogin) }
     var pageErrorMessage by remember { mutableStateOf<String?>(null) }
+    var loginFormLooksBlank by remember { mutableStateOf(false) }
+    var showDirectHandleDialog by remember { mutableStateOf(false) }
+    var pageLoadTick by remember { mutableIntStateOf(0) }
 
     BackHandler {
         if (webViewRef?.canGoBack() == true) {
@@ -139,15 +170,59 @@ fun TikTokFullScreenBrowser(
         }
     }
 
+    // Auto-detect blank white /login shells after page load so the user gets immediate help
+    LaunchedEffect(pageLoadTick, currentUrl) {
+        if (mode == WebViewMode.OPEN_TARGET) {
+            loginFormLooksBlank = false
+            return@LaunchedEffect
+        }
+        val onLogin = currentUrl.contains("/login", ignoreCase = true)
+        if (!onLogin) {
+            loginFormLooksBlank = false
+            return@LaunchedEffect
+        }
+        loginFormLooksBlank = false
+        delay(3500L)
+        val wv = webViewRef ?: return@LaunchedEffect
+        val checkJs = """
+            (function() {
+              try {
+                var inputs = document.querySelectorAll('input, textarea').length;
+                var txt = (document.body && document.body.innerText ? document.body.innerText.trim() : '');
+                return inputs + '|' + txt.length;
+              } catch (e) { return '0|0'; }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(checkJs) { raw ->
+            val clean = raw?.trim()?.trim('"').orEmpty()
+            val parts = clean.split('|')
+            val inputCount = parts.getOrNull(0)?.toIntOrNull() ?: 0
+            val textLen = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            if (inputCount == 0 && textLen < 80) {
+                loginFormLooksBlank = true
+            }
+        }
+    }
+
     fun navigateWithUa(url: String, useDesktop: Boolean) {
         val wv = webViewRef ?: return
         desktopMode = useDesktop
         pageErrorMessage = null
-        val ctx = wv.context
-        wv.settings.userAgentString = if (useDesktop) DESKTOP_USER_AGENT else buildCleanMobileUserAgent(ctx)
+        loginFormLooksBlank = false
+        wv.settings.userAgentString = if (useDesktop) DESKTOP_USER_AGENT else buildCleanMobileUserAgent(wv.context)
+        applyRequestedWithHeaderRemoval(wv.settings)
         wv.settings.useWideViewPort = true
         wv.settings.loadWithOverviewMode = true
         wv.loadUrl(url)
+    }
+
+    fun openExternalBrowser(url: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            pageErrorMessage = "বাইরের ব্রাউজার খোলা যায়নি।"
+        }
     }
 
     fun runExtract(returnToApp: Boolean) {
@@ -172,8 +247,27 @@ fun TikTokFullScreenBrowser(
                   return parseInt(s.replace(/[^0-9]/g, ''), 10) || 0;
                 }
 
+                // 1) Try TikTok rehydration JSON first for exact counts, nickname, and HD avatar
+                try {
+                  var dataEl = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+                  if (dataEl && dataEl.textContent) {
+                    var parsed = JSON.parse(dataEl.textContent);
+                    var scope = parsed['__DEFAULT_SCOPE__'] || {};
+                    var detail = scope['webapp.user-detail'] || {};
+                    var userInfo = detail.userInfo || {};
+                    var u = userInfo.user || {};
+                    var st = userInfo.stats || {};
+                    if (u.uniqueId) handle = '@' + u.uniqueId;
+                    if (u.nickname) displayName = String(u.nickname).slice(0, 60);
+                    if (u.avatarLarger || u.avatarMedium) avatarUrl = u.avatarLarger || u.avatarMedium;
+                    if (typeof st.followingCount === 'number') totalFollowing = st.followingCount;
+                    if (typeof st.repostCount === 'number') totalReposts = st.repostCount;
+                  }
+                } catch (_err) {}
+
+                // 2) Fallback to visible DOM selectors
                 var pathMatch = (window.location.pathname || '').match(/^\/(@[A-Za-z0-9_.]+)/);
-                if (pathMatch) { handle = pathMatch[1]; }
+                if (pathMatch && !handle) { handle = pathMatch[1]; }
 
                 var titleEl = document.querySelector('[data-e2e="user-title"]');
                 if (titleEl && !handle) {
@@ -181,33 +275,33 @@ fun TikTokFullScreenBrowser(
                   if (t) handle = t.startsWith('@') ? t : '@' + t;
                 }
                 var subEl = document.querySelector('[data-e2e="user-subtitle"]');
-                if (subEl) displayName = (subEl.innerText || '').trim().slice(0, 60);
+                if (subEl && !displayName) displayName = (subEl.innerText || '').trim().slice(0, 60);
 
                 var avatarEl = document.querySelector('[data-e2e="user-avatar"] img, img[class*="ImgAvatar"], img[src*="tiktokcdn"]');
-                if (avatarEl) avatarUrl = avatarEl.src || avatarEl.getAttribute('src') || '';
+                if (avatarEl && !avatarUrl) avatarUrl = avatarEl.src || avatarEl.getAttribute('src') || '';
 
                 var followEl = document.querySelector('[data-e2e="following-count"], a[href*="/following"] strong, [title*="Following"]');
-                if (followEl) totalFollowing = parseNum(followEl.innerText || followEl.textContent);
+                if (followEl && totalFollowing <= 0) totalFollowing = parseNum(followEl.innerText || followEl.textContent);
 
                 var followLinks = Array.from(document.querySelectorAll('a[href^="/@"]'));
                 var seenU = {};
                 var followItems = [];
-                for (var i = 0; i < followLinks.length && followItems.length < 120; i++) {
+                for (var i = 0; i < followLinks.length && followItems.length < 150; i++) {
                   var href = followLinks[i].getAttribute('href') || '';
                   var m = href.match(/^\/(@[A-Za-z0-9_.]+)\/?$/);
                   if (!m) continue;
-                  var u = m[1];
-                  if (handle && u.toLowerCase() === handle.toLowerCase()) continue;
-                  if (seenU[u.toLowerCase()]) continue;
-                  seenU[u.toLowerCase()] = true;
+                  var un = m[1];
+                  if (handle && un.toLowerCase() === handle.toLowerCase()) continue;
+                  if (seenU[un.toLowerCase()]) continue;
+                  seenU[un.toLowerCase()] = true;
                   var label = (followLinks[i].innerText || '').trim().slice(0, 50);
-                  followItems.push({ u: u, n: label });
+                  followItems.push({ u: un, n: label });
                 }
 
                 var videoLinks = Array.from(document.querySelectorAll('a[href*="/video/"]'));
                 var seenV = {};
                 var repostItems = [];
-                for (var j = 0; j < videoLinks.length && repostItems.length < 120; j++) {
+                for (var j = 0; j < videoLinks.length && repostItems.length < 150; j++) {
                   var vhref = videoLinks[j].href || videoLinks[j].getAttribute('href') || '';
                   if (vhref.indexOf('/video/') === -1) continue;
                   if (vhref.startsWith('/')) vhref = 'https://www.tiktok.com' + vhref;
@@ -219,7 +313,7 @@ fun TikTokFullScreenBrowser(
                   var cap = (videoLinks[j].getAttribute('title') || videoLinks[j].innerText || '').trim().slice(0, 100);
                   repostItems.push({ url: vhref, h: vh, c: cap });
                 }
-                if (repostItems.length > 0) totalReposts = repostItems.length;
+                if (repostItems.length > totalReposts) totalReposts = repostItems.length;
 
                 return JSON.stringify({
                   handle: handle,
@@ -246,7 +340,7 @@ fun TikTokFullScreenBrowser(
             .fillMaxSize()
             .background(ObsidianBlack)
     ) {
-        // Slim Full-Screen Top Control Bar + Login Mode Switcher
+        // Slim Full-Screen Top Control Bar + Quick Switchers
         Surface(
             color = DeepAbyssNavy,
             border = BorderStroke(1.dp, NavyOutline),
@@ -269,7 +363,7 @@ fun TikTokFullScreenBrowser(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (hasLoginCookie) "লগইন সম্পন্ন — তথ্য সিংক করুন" else "TikTok লগইন",
+                            text = if (hasLoginCookie) "লগইন সম্পন্ন — তথ্য সিংক করুন" else if (desktopMode) "TikTok (ডেস্কটপ মোড)" else "TikTok লগইন",
                             style = MaterialTheme.typography.titleSmall,
                             color = if (hasLoginCookie) SafeEmerald else GlowingSkyCyan,
                             fontWeight = FontWeight.Bold,
@@ -287,6 +381,7 @@ fun TikTokFullScreenBrowser(
                     IconButton(
                         onClick = {
                             pageErrorMessage = null
+                            loginFormLooksBlank = false
                             webViewRef?.reload()
                         }
                     ) {
@@ -304,7 +399,6 @@ fun TikTokFullScreenBrowser(
                     }
                 }
 
-                // Helpful quick switchers so user is NEVER stuck on a blank /login modal
                 if (mode != WebViewMode.OPEN_TARGET) {
                     Row(
                         modifier = Modifier
@@ -315,22 +409,15 @@ fun TikTokFullScreenBrowser(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         QuickWebChip(
-                            label = "ইমেইল",
-                            icon = Icons.Rounded.Email,
-                            selected = currentUrl.contains("/email") && !desktopMode,
-                            accent = ElectricSapphire,
-                            onClick = { navigateWithUa(TIKTOK_EMAIL_LOGIN_URL, useDesktop = false) }
+                            label = "@username",
+                            icon = Icons.Rounded.AlternateEmail,
+                            selected = false,
+                            accent = SafeEmerald,
+                            onClick = { showDirectHandleDialog = true }
                         )
                         QuickWebChip(
-                            label = "ফোন",
-                            icon = Icons.Rounded.PhoneAndroid,
-                            selected = currentUrl.contains("/phone") && !desktopMode,
-                            accent = GlowingSkyCyan,
-                            onClick = { navigateWithUa(TIKTOK_PHONE_LOGIN_URL, useDesktop = false) }
-                        )
-                        QuickWebChip(
-                            label = "ডেস্কটপ",
-                            icon = Icons.Rounded.Computer,
+                            label = if (desktopMode) "মোবাইল" else "ডেস্কটপ",
+                            icon = if (desktopMode) Icons.Rounded.PhoneAndroid else Icons.Rounded.Computer,
                             selected = desktopMode,
                             accent = AuroraViolet,
                             onClick = {
@@ -340,10 +427,24 @@ fun TikTokFullScreenBrowser(
                             }
                         )
                         QuickWebChip(
+                            label = "ইমেইল",
+                            icon = Icons.Rounded.Email,
+                            selected = currentUrl.contains("/email"),
+                            accent = ElectricSapphire,
+                            onClick = { navigateWithUa(TIKTOK_EMAIL_LOGIN_URL, useDesktop = desktopMode) }
+                        )
+                        QuickWebChip(
+                            label = "ফোন",
+                            icon = Icons.Rounded.PhoneAndroid,
+                            selected = currentUrl.contains("/phone"),
+                            accent = GlowingSkyCyan,
+                            onClick = { navigateWithUa(TIKTOK_PHONE_LOGIN_URL, useDesktop = desktopMode) }
+                        )
+                        QuickWebChip(
                             label = "হোম",
                             icon = Icons.Rounded.Home,
                             selected = currentUrl.trimEnd('/') == TIKTOK_HOME_URL.trimEnd('/'),
-                            accent = SafeEmerald,
+                            accent = MistBlue,
                             onClick = { navigateWithUa(TIKTOK_HOME_URL, useDesktop = desktopMode) }
                         )
                     }
@@ -363,7 +464,6 @@ fun TikTokFullScreenBrowser(
             }
         }
 
-        // Inline load error banner if page fails to load
         if (pageErrorMessage != null) {
             Surface(
                 color = WarningCoralContainer,
@@ -384,19 +484,14 @@ fun TikTokFullScreenBrowser(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    TextButton(
-                        onClick = {
-                            pageErrorMessage = null
-                            navigateWithUa(TIKTOK_DESKTOP_LOGIN_URL, useDesktop = true)
-                        }
-                    ) {
-                        Text("ডেস্কটপ", color = GlowingSkyCyan, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = { showDirectHandleDialog = true }) {
+                        Text("@username", color = SafeEmerald, fontWeight = FontWeight.Bold)
                     }
                 }
             }
         }
 
-        // Full-Screen WebView (blocks snssdk1233://, intent://, tiktok:// redirects & handles popups inline)
+        // Full-Screen WebView + Smart Blank-Page Recovery Overlay
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -421,10 +516,10 @@ fun TikTokFullScreenBrowser(
                             displayZoomControls = false
                             setSupportMultipleWindows(true)
                             cacheMode = WebSettings.LOAD_DEFAULT
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             mediaPlaybackRequiresUserGesture = true
-                            // Strip only '; wv' while keeping real device Chromium version for Sec-CH-UA parity
-                            userAgentString = buildCleanMobileUserAgent(ctx)
+                            userAgentString = if (startsOnLogin) DESKTOP_USER_AGENT else buildCleanMobileUserAgent(ctx)
+                            applyRequestedWithHeaderRemoval(this)
                         }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -446,7 +541,7 @@ fun TikTokFullScreenBrowser(
                                 error: WebResourceError?
                             ) {
                                 if (request?.isForMainFrame == true) {
-                                    pageErrorMessage = "পেজ লোড হয়নি (${error?.description ?: "নেটওয়ার্ক সমস্যা"})। 'ডেস্কটপ' বা রিলোড চাপুন।"
+                                    pageErrorMessage = "পেজ লোড হয়নি (${error?.description ?: "নেটওয়ার্ক সমস্যা"})।"
                                 }
                             }
 
@@ -455,17 +550,46 @@ fun TikTokFullScreenBrowser(
                                 if (safeUrl.startsWith("http")) {
                                     currentUrl = safeUrl
                                 }
+                                try {
+                                    CookieManager.getInstance().flush()
+                                } catch (_: Exception) {
+                                    // ignore
+                                }
                                 hasLoginCookie = hasTikTokSessionCookie()
-                                // After login succeeds and leaves /login, gently load profile once so count/avatar can be grabbed
+                                pageLoadTick++
+
+                                // Make desktop TikTok login form fit cleanly on a phone screen
+                                if (desktopMode && safeUrl.contains("/login", ignoreCase = true)) {
+                                    view?.evaluateJavascript(
+                                        """
+                                        (function(){
+                                          var m = document.querySelector('meta[name="viewport"]');
+                                          if (!m) {
+                                            m = document.createElement('meta');
+                                            m.name = 'viewport';
+                                            document.head.appendChild(m);
+                                          }
+                                          m.content = 'width=device-width, initial-scale=0.85, maximum-scale=3.0, user-scalable=yes';
+                                        })();
+                                        """.trimIndent(),
+                                        null
+                                    )
+                                }
+
+                                // Auto-grab public profile info when viewing /@username
+                                val isPublicProfile = safeUrl.contains("/@", ignoreCase = false) &&
+                                    !safeUrl.contains("/video/", ignoreCase = true)
+                                if (isPublicProfile && mode != WebViewMode.OPEN_TARGET) {
+                                    runExtract(returnToApp = false)
+                                }
+
+                                // After cookie login succeeds, gently jump to profile once
                                 if (hasLoginCookie && !autoReturned && mode != WebViewMode.OPEN_TARGET) {
                                     val isStillLogin = safeUrl.contains("/login", ignoreCase = true)
-                                    val isProfile = safeUrl.contains("/@", ignoreCase = false) ||
-                                        safeUrl.contains("/profile", ignoreCase = true)
+                                    val isProfile = isPublicProfile || safeUrl.contains("/profile", ignoreCase = true)
                                     if (!isStillLogin && !isProfile && safeUrl.contains("tiktok.com")) {
                                         autoReturned = true
                                         view?.loadUrl(TIKTOK_PROFILE_URL)
-                                    } else if (isProfile) {
-                                        runExtract(returnToApp = false)
                                     }
                                 }
                             }
@@ -475,7 +599,8 @@ fun TikTokFullScreenBrowser(
                                 pageProgress = newProgress
                             }
 
-                            // Keep popup login / captcha windows inside this same WebView instead of going blank
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
+
                             override fun onCreateWindow(
                                 view: WebView?,
                                 isDialog: Boolean,
@@ -509,9 +634,91 @@ fun TikTokFullScreenBrowser(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Helpful overlay if TikTok blocks the /login form body with a blank white page
+            if (loginFormLooksBlank && !hasLoginCookie && mode != WebViewMode.OPEN_TARGET) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(ObsidianBlack.copy(alpha = 0.88f))
+                        .padding(20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = DeepAbyssNavy,
+                        border = BorderStroke(1.2.dp, ElectricSapphire.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = AuroraViolet,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = "TikTok লগইন ফর্ম লোড হয়নি",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = FrostWhite,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = "TikTok অনেক ফোনের ইন-অ্যাপ WebView-তে /login পেজ খালি রাখে। নিচের সহজ উপায়ে সরাসরি আপনার অ্যাকাউন্ট কানেক্ট করুন:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MistBlue,
+                                textAlign = TextAlign.Center
+                            )
+                            IridescentActionButton(
+                                text = "@username দিয়ে কানেক্ট করুন",
+                                icon = Icons.Rounded.AlternateEmail,
+                                onClick = { showDirectHandleDialog = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "direct_handle_connect_button"
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val nextDesktop = !desktopMode
+                                        navigateWithUa(TIKTOK_DESKTOP_LOGIN_URL, useDesktop = nextDesktop)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, GlowingSkyCyan.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GlowingSkyCyan),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) {
+                                    Text(if (desktopMode) "মোবাইল চেষ্টা" else "ডেস্কটপ চেষ্টা", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { openExternalBrowser(TIKTOK_EMAIL_LOGIN_URL) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, NavyOutline),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Chrome", maxLines = 1)
+                                }
+                            }
+                            TextButton(onClick = { loginFormLooksBlank = false }) {
+                                Text("পেজটি আবার দেখুন", color = MistBlue)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // Bottom Sticky Sync Bar inside Full-Screen Browser (short labels — no truncation!)
+        // Bottom Sticky Sync Bar
         Surface(
             color = DeepAbyssNavy,
             border = BorderStroke(1.dp, NavyOutline),
@@ -526,7 +733,7 @@ fun TikTokFullScreenBrowser(
             ) {
                 if (mode == WebViewMode.CONNECT_FOLLOW) {
                     OutlinedButton(
-                        onClick = { navigateWithUa(TIKTOK_PROFILE_URL, useDesktop = desktopMode) },
+                        onClick = { showDirectHandleDialog = true },
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, GlowingSkyCyan.copy(alpha = 0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = GlowingSkyCyan),
@@ -534,11 +741,11 @@ fun TikTokFullScreenBrowser(
                     ) {
                         Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("প্রোফাইল", maxLines = 1)
+                        Text("@user", maxLines = 1)
                     }
                 } else if (mode == WebViewMode.CONNECT_REPOST) {
                     OutlinedButton(
-                        onClick = { navigateWithUa(TIKTOK_PROFILE_URL, useDesktop = desktopMode) },
+                        onClick = { showDirectHandleDialog = true },
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, PearlPinkGlint.copy(alpha = 0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = PearlPinkGlint),
@@ -546,7 +753,7 @@ fun TikTokFullScreenBrowser(
                     ) {
                         Icon(Icons.Rounded.RepeatOn, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("প্রোফাইল", maxLines = 1)
+                        Text("@user", maxLines = 1)
                     }
                 }
                 IridescentActionButton(
@@ -558,6 +765,62 @@ fun TikTokFullScreenBrowser(
                 )
             }
         }
+    }
+
+    if (showDirectHandleDialog) {
+        var handleInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showDirectHandleDialog = false },
+            containerColor = DeepAbyssNavy,
+            title = { Text("TikTok @username দিন", color = FrostWhite, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "লগইন ছাড়াই আপনার পাবলিক প্রোফাইল খুলে ছবি, নাম ও মোট ফলোয়িং সংখ্যা নিয়ে নেওয়া হবে।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MistBlue
+                    )
+                    OutlinedTextField(
+                        value = handleInput,
+                        onValueChange = { handleInput = it },
+                        label = { Text("TikTok Username") },
+                        placeholder = { Text("@yourname") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = SafeEmerald,
+                            unfocusedBorderColor = NavyOutline,
+                            focusedTextColor = FrostWhite,
+                            unfocusedTextColor = FrostWhite
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("direct_handle_input")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = handleInput.trim().removePrefix("@").replace(Regex("\\s+"), "")
+                        if (clean.isNotBlank()) {
+                            showDirectHandleDialog = false
+                            loginFormLooksBlank = false
+                            navigateWithUa("https://www.tiktok.com/@$clean", useDesktop = false)
+                            onExtracted(
+                                ExtractedTikTokProfile(loggedIn = true, username = "@$clean"),
+                                false
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("direct_handle_confirm")
+                ) {
+                    Text("প্রোফাইল খুলুন", color = SafeEmerald, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDirectHandleDialog = false }) {
+                    Text("বাতিল", color = MistBlue)
+                }
+            }
+        )
     }
 }
 
@@ -620,7 +883,6 @@ private fun handleWebViewUrlOverride(view: WebView?, rawUrl: String): Boolean {
         }
         return true
     }
-    // Block snssdk1233://, tiktok://, aweme://, market://, javascript:, file://, etc.
     return true
 }
 
