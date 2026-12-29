@@ -1,15 +1,16 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,27 +25,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RepeatOn
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +55,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.FollowingCategory
 import com.example.data.ParsedRepostEntry
 import com.example.data.ParsedTikTokEntry
+import com.example.ui.ExtractedTikTokProfile
+import com.example.ui.WebViewMode
 import com.example.ui.components.IridescentActionButton
 import com.example.ui.theme.AuroraViolet
 import com.example.ui.theme.DeepAbyssNavy
@@ -71,36 +67,34 @@ import com.example.ui.theme.MistBlue
 import com.example.ui.theme.NavyOutline
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PearlPinkGlint
-import com.example.ui.theme.RoyalSlateBlue
-import com.example.ui.theme.WarningCoral
+import com.example.ui.theme.SafeEmerald
 import org.json.JSONObject
 
 private const val TIKTOK_LOGIN_URL = "https://www.tiktok.com/login"
+private const val TIKTOK_PROFILE_URL = "https://www.tiktok.com/profile"
+private const val CLEAN_CHROME_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun TikTokWebViewScreen(
-    pendingUrl: String?,
-    isSyncing: Boolean,
-    onPendingUrlConsumed: () -> Unit,
-    onSyncExtracted: (handle: String, reportedTotal: Long, entries: List<ParsedTikTokEntry>) -> Unit,
-    onSyncRepostsExtracted: (reportedTotal: Long, entries: List<ParsedRepostEntry>) -> Unit
+fun TikTokFullScreenBrowser(
+    initialUrl: String = TIKTOK_LOGIN_URL,
+    mode: WebViewMode,
+    onClose: () -> Unit,
+    onExtracted: (ExtractedTikTokProfile, Boolean /* returnToApp */) -> Unit
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentUrl by remember { mutableStateOf(TIKTOK_LOGIN_URL) }
+    var currentUrl by remember { mutableStateOf(initialUrl) }
     var pageProgress by remember { mutableIntStateOf(0) }
-    var showManualSyncDialog by remember { mutableStateOf(false) }
-    var showManualRepostDialog by remember { mutableStateOf(false) }
+    var hasLoginCookie by remember { mutableStateOf(hasTikTokSessionCookie()) }
+    var autoReturned by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pendingUrl, webViewRef) {
-        if (!pendingUrl.isNullOrBlank() && webViewRef != null) {
-            webViewRef?.loadUrl(pendingUrl)
-            onPendingUrlConsumed()
+    BackHandler {
+        if (webViewRef?.canGoBack() == true) {
+            webViewRef?.goBack()
+        } else {
+            onClose()
         }
-    }
-
-    BackHandler(enabled = webViewRef?.canGoBack() == true) {
-        webViewRef?.goBack()
     }
 
     DisposableEffect(Unit) {
@@ -109,39 +103,130 @@ fun TikTokWebViewScreen(
         }
     }
 
+    fun runExtract(returnToApp: Boolean) {
+        val wv = webViewRef ?: run {
+            if (returnToApp) onClose()
+            return
+        }
+        val js = """
+            (function() {
+              try {
+                var handle = '';
+                var displayName = '';
+                var avatarUrl = '';
+                var totalFollowing = 0;
+                var totalReposts = 0;
+
+                function parseNum(txt) {
+                  if (!txt) return 0;
+                  var s = String(txt).trim().toUpperCase().replace(/,/g, '');
+                  if (s.endsWith('K')) return Math.round(parseFloat(s) * 1000) || 0;
+                  if (s.endsWith('M')) return Math.round(parseFloat(s) * 1000000) || 0;
+                  return parseInt(s.replace(/[^0-9]/g, ''), 10) || 0;
+                }
+
+                var pathMatch = (window.location.pathname || '').match(/^\/(@[A-Za-z0-9_.]+)/);
+                if (pathMatch) { handle = pathMatch[1]; }
+
+                var titleEl = document.querySelector('[data-e2e="user-title"]');
+                if (titleEl && !handle) {
+                  var t = (titleEl.innerText || '').trim();
+                  if (t) handle = t.startsWith('@') ? t : '@' + t;
+                }
+                var subEl = document.querySelector('[data-e2e="user-subtitle"]');
+                if (subEl) displayName = (subEl.innerText || '').trim().slice(0, 60);
+
+                var avatarEl = document.querySelector('[data-e2e="user-avatar"] img, img[class*="ImgAvatar"], img[src*="tiktokcdn"]');
+                if (avatarEl) avatarUrl = avatarEl.src || avatarEl.getAttribute('src') || '';
+
+                var followEl = document.querySelector('[data-e2e="following-count"], a[href*="/following"] strong, [title*="Following"]');
+                if (followEl) totalFollowing = parseNum(followEl.innerText || followEl.textContent);
+
+                var followLinks = Array.from(document.querySelectorAll('a[href^="/@"]'));
+                var seenU = {};
+                var followItems = [];
+                for (var i = 0; i < followLinks.length && followItems.length < 120; i++) {
+                  var href = followLinks[i].getAttribute('href') || '';
+                  var m = href.match(/^\/(@[A-Za-z0-9_.]+)\/?$/);
+                  if (!m) continue;
+                  var u = m[1];
+                  if (handle && u.toLowerCase() === handle.toLowerCase()) continue;
+                  if (seenU[u.toLowerCase()]) continue;
+                  seenU[u.toLowerCase()] = true;
+                  var label = (followLinks[i].innerText || '').trim().slice(0, 50);
+                  followItems.push({ u: u, n: label });
+                }
+
+                var videoLinks = Array.from(document.querySelectorAll('a[href*="/video/"]'));
+                var seenV = {};
+                var repostItems = [];
+                for (var j = 0; j < videoLinks.length && repostItems.length < 120; j++) {
+                  var vhref = videoLinks[j].href || videoLinks[j].getAttribute('href') || '';
+                  if (vhref.indexOf('/video/') === -1) continue;
+                  if (vhref.startsWith('/')) vhref = 'https://www.tiktok.com' + vhref;
+                  vhref = vhref.split('?')[0];
+                  if (seenV[vhref]) continue;
+                  seenV[vhref] = true;
+                  var hm = vhref.match(/\/(@[A-Za-z0-9_.]+)\/video\//);
+                  var vh = hm ? hm[1] : '';
+                  var cap = (videoLinks[j].getAttribute('title') || videoLinks[j].innerText || '').trim().slice(0, 100);
+                  repostItems.push({ url: vhref, h: vh, c: cap });
+                }
+                if (repostItems.length > 0) totalReposts = repostItems.length;
+
+                return JSON.stringify({
+                  handle: handle,
+                  displayName: displayName,
+                  avatarUrl: avatarUrl,
+                  totalFollowing: totalFollowing,
+                  totalReposts: totalReposts,
+                  followingItems: followItems,
+                  repostItems: repostItems
+                });
+              } catch (e) {
+                return JSON.stringify({});
+              }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js) { rawResult ->
+            val parsed = parseFullProfileSnapshot(rawResult, loggedIn = hasTikTokSessionCookie())
+            onExtracted(parsed, returnToApp)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .background(ObsidianBlack)
     ) {
-        // Top Browser Control Header
+        // Slim Full-Screen Top Control Bar
         Surface(
-            shape = RoundedCornerShape(18.dp),
             color = DeepAbyssNavy,
-            border = BorderStroke(1.dp, ElectricSapphire.copy(alpha = 0.35f)),
+            border = BorderStroke(1.dp, ElectricSapphire.copy(alpha = 0.28f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = { webViewRef?.goBack() },
-                        enabled = webViewRef?.canGoBack() == true
+                        onClick = { onClose() },
+                        modifier = Modifier.testTag("webview_close_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Web back",
+                            contentDescription = "Back to app",
                             tint = FrostWhite
                         )
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "TikTok Safe Session",
+                            text = if (hasLoginCookie) "লগইন সম্পন্ন — তথ্য নিন" else "TikTok অ্যাকাউন্ট লগইন",
                             style = MaterialTheme.typography.titleSmall,
-                            color = GlowingSkyCyan
+                            color = if (hasLoginCookie) SafeEmerald else GlowingSkyCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = currentUrl.removePrefix("https://"),
@@ -155,18 +240,13 @@ fun TikTokWebViewScreen(
                         Icon(Icons.Rounded.Refresh, contentDescription = "Reload", tint = FrostWhite)
                     }
                     IconButton(
-                        onClick = {
-                            CookieManager.getInstance().removeAllCookies(null)
-                            CookieManager.getInstance().flush()
-                            webViewRef?.clearCache(true)
-                            webViewRef?.loadUrl(TIKTOK_LOGIN_URL)
-                        },
-                        modifier = Modifier.testTag("clear_tiktok_session_button")
+                        onClick = { runExtract(returnToApp = true) },
+                        modifier = Modifier.testTag("webview_done_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteSweep,
-                            contentDescription = "Disconnect TikTok session",
-                            tint = WarningCoral
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Done and return to app",
+                            tint = SafeEmerald
                         )
                     }
                 }
@@ -184,135 +264,12 @@ fun TikTokWebViewScreen(
             }
         }
 
-        // Action Buttons: Analyze Following, Scan Reposts & Manual Update
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            IridescentActionButton(
-                text = if (isSyncing) "সিংক হচ্ছে..." else "Following",
-                icon = if (isSyncing) null else Icons.Rounded.AutoAwesome,
-                enabled = !isSyncing,
-                onClick = {
-                    val wv = webViewRef ?: return@IridescentActionButton
-                    val js = """
-                        (function() {
-                          try {
-                            var handle = '';
-                            var totalFollowing = 0;
-                            var pathMatch = (window.location.pathname || '').match(/^\/(@[A-Za-z0-9_.]+)/);
-                            if (pathMatch) { handle = pathMatch[1]; }
-                            var countEl = document.querySelector('[data-e2e="following-count"], [title*="Following"]');
-                            if (countEl) {
-                              var raw = (countEl.innerText || countEl.textContent || '').trim().toUpperCase();
-                              if (raw.endsWith('K')) totalFollowing = Math.round(parseFloat(raw) * 1000);
-                              else if (raw.endsWith('M')) totalFollowing = Math.round(parseFloat(raw) * 1000000);
-                              else totalFollowing = parseInt(raw.replace(/[^0-9]/g, ''), 10) || 0;
-                            }
-                            var links = Array.from(document.querySelectorAll('a[href^="/@"]'));
-                            var seen = {};
-                            var items = [];
-                            for (var i = 0; i < links.length && items.length < 100; i++) {
-                              var href = links[i].getAttribute('href') || '';
-                              var m = href.match(/^\/(@[A-Za-z0-9_.]+)\/?$/);
-                              if (!m) continue;
-                              var u = m[1];
-                              if (u.toLowerCase() === handle.toLowerCase()) continue;
-                              if (seen[u.toLowerCase()]) continue;
-                              seen[u.toLowerCase()] = true;
-                              var label = (links[i].innerText || '').trim().slice(0, 50);
-                              items.push({ u: u, n: label });
-                            }
-                            return JSON.stringify({ handle: handle, total: totalFollowing, items: items });
-                          } catch (e) {
-                            return JSON.stringify({ handle: '', total: 0, items: [] });
-                          }
-                        })();
-                    """.trimIndent()
-                    wv.evaluateJavascript(js) { rawResult ->
-                        val parsed = parseJsSnapshot(rawResult)
-                        if (parsed.first.isBlank() && parsed.second == 0L && parsed.third.isEmpty()) {
-                            showManualSyncDialog = true
-                        } else {
-                            onSyncExtracted(parsed.first, parsed.second, parsed.third)
-                        }
-                    }
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
-                testTag = "analyze_webview_button"
-            )
-            OutlinedButton(
-                onClick = {
-                    val wv = webViewRef ?: return@OutlinedButton
-                    val js = """
-                        (function() {
-                          try {
-                            var links = Array.from(document.querySelectorAll('a[href*="/video/"]'));
-                            var seen = {};
-                            var items = [];
-                            for (var i = 0; i < links.length && items.length < 100; i++) {
-                              var href = links[i].href || links[i].getAttribute('href') || '';
-                              if (!href.includes('/video/')) continue;
-                              if (href.startsWith('/')) href = 'https://www.tiktok.com' + href;
-                              href = href.split('?')[0];
-                              if (seen[href]) continue;
-                              seen[href] = true;
-                              var hm = href.match(/\/(@[A-Za-z0-9_.]+)\/video\//);
-                              var handle = hm ? hm[1] : '';
-                              var cap = (links[i].getAttribute('title') || links[i].innerText || '').trim().slice(0, 100);
-                              items.push({ url: href, h: handle, c: cap });
-                            }
-                            return JSON.stringify({ total: items.length, items: items });
-                          } catch (e) {
-                            return JSON.stringify({ total: 0, items: [] });
-                          }
-                        })();
-                    """.trimIndent()
-                    wv.evaluateJavascript(js) { rawResult ->
-                        val parsed = parseJsRepostSnapshot(rawResult)
-                        if (parsed.second.isEmpty()) {
-                            showManualRepostDialog = true
-                        } else {
-                            onSyncRepostsExtracted(parsed.first, parsed.second)
-                        }
-                    }
-                },
-                enabled = !isSyncing,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, AuroraViolet.copy(alpha = 0.65f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = PearlPinkGlint),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("scan_reposts_webview_button")
-            ) {
-                Icon(Icons.Rounded.RepeatOn, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Scan Reposts", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            OutlinedButton(
-                onClick = { showManualSyncDialog = true },
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, NavyOutline),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("manual_sync_button")
-            ) {
-                Icon(Icons.Rounded.EditNote, contentDescription = "Manual count update", modifier = Modifier.size(20.dp))
-            }
-        }
-
-        // Embedded TikTok WebView Frame
+        // Full-Screen WebView (strictly blocks snssdk1233://, intent://, tiktok:// deep-link redirects!)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .clip(RoundedCornerShape(20.dp))
                 .background(ObsidianBlack)
-                .border(1.dp, ElectricSapphire.copy(alpha = 0.4f), RoundedCornerShape(20.dp))
         ) {
             AndroidView(
                 factory = { ctx ->
@@ -324,13 +281,46 @@ fun TikTokWebViewScreen(
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             databaseEnabled = true
+                            loadWithOverviewMode = true
+                            useWideViewPort = true
+                            setSupportZoom(true)
+                            builtInZoomControls = false
                             cacheMode = WebSettings.LOAD_DEFAULT
                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            userAgentString = settings.userAgentString
+                            userAgentString = CLEAN_CHROME_USER_AGENT
                         }
                         webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val target = request?.url?.toString().orEmpty()
+                                return handleWebViewUrlOverride(view, target)
+                            }
+
+                            @Deprecated("Deprecated in Java")
+                            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                                return handleWebViewUrlOverride(view, url.orEmpty())
+                            }
+
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                currentUrl = url ?: currentUrl
+                                val safeUrl = url.orEmpty()
+                                if (safeUrl.startsWith("http")) {
+                                    currentUrl = safeUrl
+                                }
+                                hasLoginCookie = hasTikTokSessionCookie()
+                                // After login succeeds and leaves /login, gently load profile once so count/avatar can be grabbed
+                                if (hasLoginCookie && !autoReturned && mode != WebViewMode.OPEN_TARGET) {
+                                    val isStillLogin = safeUrl.contains("/login", ignoreCase = true)
+                                    val isProfile = safeUrl.contains("/@", ignoreCase = false) ||
+                                        safeUrl.contains("/profile", ignoreCase = true)
+                                    if (!isStillLogin && !isProfile && safeUrl.contains("tiktok.com")) {
+                                        autoReturned = true
+                                        view?.loadUrl(TIKTOK_PROFILE_URL)
+                                    } else if (isProfile) {
+                                        runExtract(returnToApp = false)
+                                    }
+                                }
                             }
                         }
                         webChromeClient = object : WebChromeClient() {
@@ -338,267 +328,152 @@ fun TikTokWebViewScreen(
                                 pageProgress = newProgress
                             }
                         }
-                        loadUrl(pendingUrl ?: TIKTOK_LOGIN_URL)
+                        loadUrl(initialUrl)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            if (isSyncing) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(ObsidianBlack.copy(alpha = 0.55f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = GlowingSkyCyan)
-                }
-            }
         }
 
-        // Safety Disclaimer Footer
+        // Bottom Sticky Sync Bar inside Full-Screen Browser
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = RoyalSlateBlue.copy(alpha = 0.5f),
-            border = BorderStroke(1.dp, NavyOutline),
+            color = DeepAbyssNavy,
+            border = BorderStroke(1.dp, ElectricSapphire.copy(alpha = 0.28f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                text = "টিপস: Profile → Following খুলে 'Following' অথবা Profile → Reposts খুলে 'Scan Reposts' চাপুন। ক্যাপচা এলে নিজে সম্পন্ন করুন।",
-                style = MaterialTheme.typography.bodySmall,
-                color = MistBlue,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            )
-        }
-    }
-
-    if (showManualSyncDialog) {
-        ManualSnapshotDialog(
-            onDismiss = { showManualSyncDialog = false },
-            onSave = { handle, totalCount ->
-                onSyncExtracted(handle, totalCount, emptyList())
-                showManualSyncDialog = false
-            }
-        )
-    }
-
-    if (showManualRepostDialog) {
-        ManualRepostSnapshotDialog(
-            onDismiss = { showManualRepostDialog = false },
-            onSave = { totalCount, url, caption ->
-                val list = if (url.isNotBlank() && url.contains("tiktok.com", ignoreCase = true)) {
-                    val creator = Regex("(@[A-Za-z0-9_.]+)").find(url)?.groupValues?.get(1).orEmpty()
-                    listOf(ParsedRepostEntry(videoUrl = url.trim(), creatorHandle = creator, caption = caption.trim()))
-                } else emptyList()
-                onSyncRepostsExtracted(maxOf(totalCount, list.size.toLong()), list)
-                showManualRepostDialog = false
-            }
-        )
-    }
-}
-
-private fun parseJsSnapshot(rawResult: String?): Triple<String, Long, List<ParsedTikTokEntry>> {
-    if (rawResult.isNullOrBlank() || rawResult == "null") return Triple("", 0L, emptyList())
-    return try {
-        val unquoted = if (rawResult.startsWith("\"") && rawResult.endsWith("\"")) {
-            JSONObject("{\"v\":$rawResult}").getString("v")
-        } else rawResult
-        val obj = JSONObject(unquoted)
-        val handle = obj.optString("handle", "").trim()
-        val total = obj.optLong("total", 0L).coerceAtLeast(0L)
-        val arr = obj.optJSONArray("items")
-        val list = mutableListOf<ParsedTikTokEntry>()
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val u = item.optString("u", "").trim()
-                if (u.isNotBlank()) {
-                    list.add(
-                        ParsedTikTokEntry(
-                            username = u,
-                            displayName = item.optString("n", ""),
-                            category = FollowingCategory.GENERAL
-                        )
-                    )
-                }
-            }
-        }
-        Triple(handle, total, list)
-    } catch (_: Exception) {
-        Triple("", 0L, emptyList())
-    }
-}
-
-private fun parseJsRepostSnapshot(rawResult: String?): Pair<Long, List<ParsedRepostEntry>> {
-    if (rawResult.isNullOrBlank() || rawResult == "null") return 0L to emptyList()
-    return try {
-        val unquoted = if (rawResult.startsWith("\"") && rawResult.endsWith("\"")) {
-            JSONObject("{\"v\":$rawResult}").getString("v")
-        } else rawResult
-        val obj = JSONObject(unquoted)
-        val total = obj.optLong("total", 0L).coerceAtLeast(0L)
-        val arr = obj.optJSONArray("items")
-        val list = mutableListOf<ParsedRepostEntry>()
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                val url = item.optString("url", "").trim()
-                if (url.contains("/video/")) {
-                    list.add(
-                        ParsedRepostEntry(
-                            videoUrl = url,
-                            creatorHandle = item.optString("h", ""),
-                            caption = item.optString("c", "")
-                        )
-                    )
-                }
-            }
-        }
-        maxOf(total, list.size.toLong()) to list
-    } catch (_: Exception) {
-        0L to emptyList()
-    }
-}
-
-@Composable
-private fun ManualSnapshotDialog(
-    onDismiss: () -> Unit,
-    onSave: (String, Long) -> Unit
-) {
-    var handle by remember { mutableStateOf("") }
-    var countText by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = DeepAbyssNavy,
-        title = { Text("প্রোফাইল স্ন্যাপশট আপডেট", color = FrostWhite) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "ওয়েবপেজ থেকে অটো-রিড না হলে আপনার TikTok হ্যান্ডেল ও মোট Following সংখ্যা এখানে আপডেট করুন।",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MistBlue
-                )
-                OutlinedTextField(
-                    value = handle,
-                    onValueChange = { handle = it },
-                    label = { Text("TikTok Handle (যেমন @myid)") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GlowingSkyCyan,
-                        unfocusedBorderColor = NavyOutline,
-                        focusedTextColor = FrostWhite,
-                        unfocusedTextColor = FrostWhite
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = countText,
-                    onValueChange = { input -> countText = input.filter { it.isDigit() } },
-                    label = { Text("মোট Following সংখ্যা") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = GlowingSkyCyan,
-                        unfocusedBorderColor = NavyOutline,
-                        focusedTextColor = FrostWhite,
-                        unfocusedTextColor = FrostWhite
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val count = countText.toLongOrNull() ?: 0L
-                    if (handle.isNotBlank() || count > 0L) onSave(handle.ifBlank { "@tiktok" }, count)
-                }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("সেভ করুন", color = GlowingSkyCyan, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("বাতিল", color = MistBlue) }
-        }
-    )
-}
-
-@Composable
-private fun ManualRepostSnapshotDialog(
-    onDismiss: () -> Unit,
-    onSave: (totalCount: Long, videoUrl: String, caption: String) -> Unit
-) {
-    var countText by remember { mutableStateOf("") }
-    var videoUrl by remember { mutableStateOf("") }
-    var caption by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = DeepAbyssNavy,
-        title = { Text("রিপোস্ট স্ন্যাপশট আপডেট", color = FrostWhite) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "পেজ থেকে ভিডিও লিংক অটো-স্ক্যান না হলে মোট রিপোস্ট সংখ্যা বা একটি TikTok ভিডিও লিংক এখানে যোগ করুন।",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MistBlue
-                )
-                OutlinedTextField(
-                    value = countText,
-                    onValueChange = { input -> countText = input.filter { it.isDigit() } },
-                    label = { Text("মোট Repost সংখ্যা") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = PearlPinkGlint,
-                        unfocusedBorderColor = NavyOutline,
-                        focusedTextColor = FrostWhite,
-                        unfocusedTextColor = FrostWhite
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = videoUrl,
-                    onValueChange = { videoUrl = it },
-                    label = { Text("ভিডিও URL (ঐচ্ছিক)") },
-                    placeholder = { Text("https://www.tiktok.com/@user/video/...") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AuroraViolet,
-                        unfocusedBorderColor = NavyOutline,
-                        focusedTextColor = FrostWhite,
-                        unfocusedTextColor = FrostWhite
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = caption,
-                    onValueChange = { if (it.length <= 120) caption = it },
-                    label = { Text("ছোট নোট (ঐচ্ছিক)") },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AuroraViolet,
-                        unfocusedBorderColor = NavyOutline,
-                        focusedTextColor = FrostWhite,
-                        unfocusedTextColor = FrostWhite
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val count = countText.toLongOrNull() ?: 0L
-                    if (count > 0L || videoUrl.isNotBlank()) {
-                        onSave(count, videoUrl, caption)
+                if (mode == WebViewMode.CONNECT_FOLLOW) {
+                    OutlinedButton(
+                        onClick = { webViewRef?.loadUrl(TIKTOK_PROFILE_URL) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, GlowingSkyCyan.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GlowingSkyCyan),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("প্রোফাইল", maxLines = 1)
+                    }
+                } else if (mode == WebViewMode.CONNECT_REPOST) {
+                    OutlinedButton(
+                        onClick = { webViewRef?.loadUrl(TIKTOK_PROFILE_URL) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, AuroraViolet.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = PearlPinkGlint),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Rounded.RepeatOn, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("প্রোফাইল", maxLines = 1)
                     }
                 }
-            ) {
-                Text("সেভ করুন", color = PearlPinkGlint, fontWeight = FontWeight.Bold)
+                IridescentActionButton(
+                    text = if (mode == WebViewMode.OPEN_TARGET) "অ্যাপে ফিরে যান" else "সিংক করে অ্যাপে ফিরুন",
+                    icon = Icons.Rounded.CheckCircle,
+                    onClick = { runExtract(returnToApp = true) },
+                    modifier = Modifier.weight(1f),
+                    testTag = "webview_sync_and_return_button"
+                )
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("বাতিল", color = MistBlue) }
         }
-    )
+    }
 }
 
+/**
+ * Prevents Android WebView net::ERR_UNKNOWN_URL_SCHEME when TikTok tries to hijack
+ * navigation to snssdk1233://, tiktok://, aweme://, intent://, or market://.
+ */
+private fun handleWebViewUrlOverride(view: WebView?, rawUrl: String): Boolean {
+    if (rawUrl.isBlank()) return true
+    val lower = rawUrl.lowercase()
+    if (lower.startsWith("http://") || lower.startsWith("https://")) {
+        return false
+    }
+    if (lower.startsWith("intent://")) {
+        try {
+            val intent = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
+            val fallback = intent.getStringExtra("browser_fallback_url")
+            if (!fallback.isNullOrBlank() && fallback.startsWith("https://", ignoreCase = true)) {
+                view?.loadUrl(fallback)
+            }
+        } catch (_: Exception) {
+            // Silently ignore malformed intent URLs
+        }
+        return true
+    }
+    // Block snssdk1233://, tiktok://, aweme://, market://, javascript:, file://, etc.
+    return true
+}
+
+private fun hasTikTokSessionCookie(): Boolean {
+    return try {
+        val cookie = CookieManager.getInstance().getCookie("https://www.tiktok.com").orEmpty()
+        cookie.contains("sessionid=") || cookie.contains("sid_tt=") || cookie.contains("uid_tt=")
+    } catch (_: Exception) {
+        false
+    }
+}
+
+fun clearTikTokWebViewCookies() {
+    try {
+        CookieManager.getInstance().removeAllCookies(null)
+        CookieManager.getInstance().flush()
+    } catch (_: Exception) {
+        // Ignore on devices without WebView provider
+    }
+}
+
+private fun parseFullProfileSnapshot(rawResult: String?, loggedIn: Boolean): ExtractedTikTokProfile {
+    if (rawResult.isNullOrBlank() || rawResult == "null") {
+        return ExtractedTikTokProfile(loggedIn = loggedIn)
+    }
+    return try {
+        val unquoted = if (rawResult.startsWith("\"") && rawResult.endsWith("\"")) {
+            JSONObject("{\"v\":$rawResult}").getString("v")
+        } else rawResult
+        val obj = JSONObject(unquoted)
+
+        val fArr = obj.optJSONArray("followingItems")
+        val fList = mutableListOf<ParsedTikTokEntry>()
+        if (fArr != null) {
+            for (i in 0 until fArr.length()) {
+                val item = fArr.optJSONObject(i) ?: continue
+                val u = item.optString("u").trim()
+                if (u.isNotBlank()) {
+                    fList.add(ParsedTikTokEntry(u, item.optString("n"), FollowingCategory.GENERAL))
+                }
+            }
+        }
+
+        val vArr = obj.optJSONArray("repostItems")
+        val vList = mutableListOf<ParsedRepostEntry>()
+        if (vArr != null) {
+            for (i in 0 until vArr.length()) {
+                val item = vArr.optJSONObject(i) ?: continue
+                val url = item.optString("url").trim()
+                if (url.contains("/video/")) {
+                    vList.add(ParsedRepostEntry(url, item.optString("h"), item.optString("c")))
+                }
+            }
+        }
+
+        ExtractedTikTokProfile(
+            loggedIn = loggedIn,
+            username = obj.optString("handle").trim(),
+            displayName = obj.optString("displayName").trim(),
+            avatarUrl = obj.optString("avatarUrl").trim(),
+            totalFollowing = obj.optInt("totalFollowing", 0).coerceAtLeast(0),
+            totalReposts = obj.optInt("totalReposts", 0).coerceAtLeast(0),
+            followingItems = fList,
+            repostItems = vList
+        )
+    } catch (_: Exception) {
+        ExtractedTikTokProfile(loggedIn = loggedIn)
+    }
+}

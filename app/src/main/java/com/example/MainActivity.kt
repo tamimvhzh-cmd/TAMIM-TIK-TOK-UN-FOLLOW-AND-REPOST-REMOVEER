@@ -7,42 +7,25 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AdminPanelSettings
-import androidx.compose.material.icons.outlined.Analytics
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.outlined.PersonRemove
+import androidx.compose.material.icons.outlined.RepeatOn
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.RepeatOn
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -53,16 +36,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,55 +50,44 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.data.AppConfig
-import com.example.data.UiState
-import com.example.data.UniCleanRepository
-import com.example.data.signOutFromGoogle
-import com.example.ui.UniCleanViewModel
+import com.example.data.FollowingStatus
+import com.example.data.LocalAppStore
+import com.example.data.RepostStatus
+import com.example.ui.AppStateViewModel
+import com.example.ui.WebViewMode
 import com.example.ui.components.BrandBackgroundBox
-import com.example.ui.screens.AdminPanelScreen
-import com.example.ui.screens.AnalyzeQueueScreen
-import com.example.ui.screens.AuthScreen
-import com.example.ui.screens.HistoryScreen
-import com.example.ui.screens.HomeScreen
-import com.example.ui.screens.RepostRemoverScreen
-import com.example.ui.screens.TikTokWebViewScreen
+import com.example.ui.screens.FollowClearTabScreen
+import com.example.ui.screens.RepostClearTabScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TikTokFullScreenBrowser
+import com.example.ui.screens.clearTikTokWebViewCookies
 import com.example.ui.theme.DeepAbyssNavy
 import com.example.ui.theme.ElectricSapphire
 import com.example.ui.theme.FrostWhite
 import com.example.ui.theme.GlowingSkyCyan
 import com.example.ui.theme.MidnightVoid
 import com.example.ui.theme.MistBlue
-import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.RoyalSlateBlue
 import com.example.ui.theme.UniCleanTheme
-import com.example.ui.theme.WarningCoral
-import com.example.ui.theme.WarningCoralContainer
-import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 
-private enum class AppDestination(
+private const val TIKTOK_LOGIN_URL = "https://www.tiktok.com/login"
+private const val TIKTOK_PROFILE_URL = "https://www.tiktok.com/profile"
+
+private enum class BottomTab(
     val route: String,
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
-    ANALYZE("analyze", "Analyze", Icons.Rounded.Analytics, Icons.Outlined.Analytics),
-    TIKTOK("tiktok", "TikTok", Icons.Rounded.Public, Icons.Outlined.Public),
-    HISTORY("history", "History", Icons.Rounded.History, Icons.Outlined.History),
-    ADMIN("admin", "Admin", Icons.Rounded.AdminPanelSettings, Icons.Outlined.AdminPanelSettings)
+    REPOST("repost", "রিপোস্ট ক্লিয়ার", Icons.Rounded.RepeatOn, Icons.Outlined.RepeatOn),
+    FOLLOW("follow", "ফলো ক্লিয়ার", Icons.Rounded.PersonRemove, Icons.Outlined.PersonRemove),
+    SETTINGS("settings", "সেটিং", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
 class MainActivity : ComponentActivity() {
@@ -130,190 +99,43 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             UniCleanTheme {
-                AppContent()
+                TamimAppRoot()
             }
         }
     }
 }
 
 @Composable
-private fun AppContent() {
+private fun TamimAppRoot() {
     val context = LocalContext.current
-    val isFirebaseReady = remember(context) {
-        try {
-            FirebaseApp.getApps(context).isNotEmpty() || FirebaseApp.initializeApp(context) != null
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    if (!isFirebaseReady) {
-        MissingFirebaseConfigScreen()
-        return
-    }
-
-    var currentUser by remember {
-        mutableStateOf(
-            try {
-                Firebase.auth.currentUser
-            } catch (_: Exception) {
-                null
-            }
-        )
-    }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
-    }
-
-    if (currentUser == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        val uid = currentUser!!.uid
-        key(uid) {
-            UniCleanMainShell(currentUserId = uid)
-        }
-    }
-}
-
-@Composable
-private fun MissingFirebaseConfigScreen() {
-    var openLocalTikTok by remember { mutableStateOf(false) }
-
-    if (openLocalTikTok) {
-        BackHandler { openLocalTikTok = false }
-        BrandBackgroundBox {
-            Scaffold(
-                containerColor = Color.Transparent,
-                contentWindowInsets = WindowInsets.safeDrawing
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    TikTokWebViewScreen(
-                        pendingUrl = null,
-                        isSyncing = false,
-                        onPendingUrlConsumed = {},
-                        onSyncExtracted = { _, _, _ -> },
-                        onSyncRepostsExtracted = { _, _ -> }
-                    )
-                }
-            }
-        }
-        return
-    }
-
-    BrandBackgroundBox {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = DeepAbyssNavy.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, WarningCoral.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 460.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .background(WarningCoralContainer, RoundedCornerShape(16.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CloudOff,
-                            contentDescription = "Firebase config missing",
-                            tint = WarningCoral,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    Text(
-                        text = "Firebase কনফিগারেশন পাওয়া যায়নি",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = FrostWhite,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "এই APK-টি app/google-services.json ছাড়াই GitHub-এ বিল্ড হয়েছে। Google Sign-In ও অ্যাডমিন প্যানেল চালু করতে GitHub রিপোর app/ ফোল্ডারে google-services.json ফাইলটি আপলোড করে আবার বিল্ড করুন।",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MistBlue,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Button(
-                        onClick = { openLocalTikTok = true },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricSapphire,
-                            contentColor = FrostWhite
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("open_offline_tiktok_button")
-                    ) {
-                        Text("এখনই TikTok WebView খুলুন", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun UniCleanMainShell(currentUserId: String) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val credentialManager = remember { CredentialManager.create(context) }
-    val repository = remember(context) { UniCleanRepository(context) }
-    val vm: UniCleanViewModel = viewModel(
-        key = currentUserId,
+    val store = remember(context) { LocalAppStore(context) }
+    val vm: AppStateViewModel = viewModel(
         factory = viewModelFactory {
-            initializer { UniCleanViewModel(currentUserId, repository) }
+            initializer { AppStateViewModel(store) }
         }
     )
 
-    val configState by vm.appConfigState.collectAsStateWithLifecycle()
-    val profileState by vm.userProfileState.collectAsStateWithLifecycle()
-    val followingState by vm.followingState.collectAsStateWithLifecycle()
-    val repostsState by vm.repostsState.collectAsStateWithLifecycle()
-    val logsState by vm.logsState.collectAsStateWithLifecycle()
-    val queueState by vm.queueState.collectAsStateWithLifecycle()
-    val repostQueueState by vm.repostQueueState.collectAsStateWithLifecycle()
-    val adminUsersState by vm.adminUsersState.collectAsStateWithLifecycle()
-    val adminAuditState by vm.adminAuditState.collectAsStateWithLifecycle()
-    val isAdminSaving by vm.isAdminSaving.collectAsStateWithLifecycle()
-    val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
-    val pendingUrl by vm.pendingWebViewProfileUrl.collectAsStateWithLifecycle()
+    val account by vm.account.collectAsStateWithLifecycle()
+    val config by vm.config.collectAsStateWithLifecycle()
+    val counters by vm.counters.collectAsStateWithLifecycle()
+    val following by vm.following.collectAsStateWithLifecycle()
+    val reposts by vm.reposts.collectAsStateWithLifecycle()
+    val logs by vm.logs.collectAsStateWithLifecycle()
+    val followQueue by vm.followQueue.collectAsStateWithLifecycle()
+    val repostQueue by vm.repostQueue.collectAsStateWithLifecycle()
     val toastMessage by vm.toastMessage.collectAsStateWithLifecycle()
+    val adminUnlocked by vm.adminUnlocked.collectAsStateWithLifecycle()
 
-    val activeConfig = (configState as? UiState.Success)?.data ?: AppConfig()
-    val profile = (profileState as? UiState.Success)?.data
-    val following = (followingState as? UiState.Success)?.data.orEmpty()
-    val reposts = (repostsState as? UiState.Success)?.data.orEmpty()
-    val logs = (logsState as? UiState.Success)?.data.orEmpty()
-    val isAdmin = vm.isAdmin(profile)
+    var currentTab by remember { mutableStateOf(BottomTab.REPOST) }
+    var webViewOpen by remember { mutableStateOf(false) }
+    var webViewUrl by remember { mutableStateOf(TIKTOK_LOGIN_URL) }
+    var webViewMode by remember { mutableStateOf(WebViewMode.CONNECT_REPOST) }
 
-    var currentDest by remember { mutableStateOf(AppDestination.HOME) }
-    var showRepostScreen by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(Unit) {
+        vm.refreshCountersIfNewDay()
+    }
 
     LaunchedEffect(toastMessage) {
         val msg = toastMessage ?: return@LaunchedEffect
@@ -321,26 +143,44 @@ private fun UniCleanMainShell(currentUserId: String) {
         vm.clearToast()
     }
 
-    LaunchedEffect(pendingUrl) {
-        if (!pendingUrl.isNullOrBlank()) {
-            currentDest = AppDestination.TIKTOK
-        }
+    fun openBrowser(url: String, mode: WebViewMode) {
+        webViewUrl = url
+        webViewMode = mode
+        webViewOpen = true
     }
 
-    BackHandler(enabled = currentDest != AppDestination.HOME || showRepostScreen) {
-        if (currentDest == AppDestination.HOME && showRepostScreen) {
-            showRepostScreen = false
+    // Full-screen TikTok browser overlay (hides bottom navigation bar completely)
+    if (webViewOpen) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
+            key(webViewUrl, webViewMode) {
+                TikTokFullScreenBrowser(
+                    initialUrl = webViewUrl,
+                    mode = webViewMode,
+                    onClose = { webViewOpen = false },
+                    onExtracted = { extracted, returnToApp ->
+                        if (webViewMode != WebViewMode.OPEN_TARGET) {
+                            vm.applyExtractedProfile(extracted, webViewMode)
+                        }
+                        if (returnToApp) {
+                            webViewOpen = false
+                        }
+                    }
+                )
+            }
+        }
+        return
+    }
+
+    BackHandler(enabled = currentTab != BottomTab.REPOST) {
+        if (currentTab == BottomTab.SETTINGS && adminUnlocked) {
+            vm.lockAdmin()
         } else {
-            currentDest = AppDestination.HOME
+            currentTab = BottomTab.REPOST
         }
-    }
-
-    val performSignOut: () -> Unit = {
-        signOutFromGoogle(
-            credentialManager = credentialManager,
-            scope = scope,
-            onBeforeSignOut = { vm.cleanupBeforeSignOut() }
-        )
     }
 
     BrandBackgroundBox {
@@ -366,23 +206,25 @@ private fun UniCleanMainShell(currentUserId: String) {
                             containerColor = MidnightVoid.copy(alpha = 0.96f),
                             windowInsets = WindowInsets.navigationBars
                         ) {
-                            AppDestination.entries.forEach { dest ->
-                                val selected = currentDest == dest
+                            BottomTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
                                 NavigationBarItem(
                                     selected = selected,
                                     onClick = {
-                                        showRepostScreen = false
-                                        currentDest = dest
+                                        if (currentTab == BottomTab.SETTINGS && tab != BottomTab.SETTINGS && adminUnlocked) {
+                                            vm.lockAdmin()
+                                        }
+                                        currentTab = tab
                                     },
                                     icon = {
                                         Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
                                         )
                                     },
                                     label = {
                                         Text(
-                                            text = dest.label,
+                                            text = tab.label,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -394,7 +236,7 @@ private fun UniCleanMainShell(currentUserId: String) {
                                         unselectedIconColor = MistBlue,
                                         unselectedTextColor = MistBlue
                                     ),
-                                    modifier = Modifier.testTag("nav_${dest.route}")
+                                    modifier = Modifier.testTag("tab_${tab.route}")
                                 )
                             }
                         }
@@ -413,28 +255,37 @@ private fun UniCleanMainShell(currentUserId: String) {
                                 .fillMaxHeight()
                                 .windowInsetsPadding(WindowInsets.navigationBars)
                         ) {
-                            AppDestination.entries.forEach { dest ->
-                                val selected = currentDest == dest
+                            BottomTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
                                 NavigationRailItem(
                                     selected = selected,
                                     onClick = {
-                                        showRepostScreen = false
-                                        currentDest = dest
+                                        if (currentTab == BottomTab.SETTINGS && tab != BottomTab.SETTINGS && adminUnlocked) {
+                                            vm.lockAdmin()
+                                        }
+                                        currentTab = tab
                                     },
                                     icon = {
                                         Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
                                         )
                                     },
-                                    label = { Text(dest.label, maxLines = 1) },
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = GlowingSkyCyan,
                                         selectedTextColor = GlowingSkyCyan,
                                         indicatorColor = ElectricSapphire.copy(alpha = 0.26f),
                                         unselectedIconColor = MistBlue,
                                         unselectedTextColor = MistBlue
-                                    )
+                                    ),
+                                    modifier = Modifier.testTag("rail_${tab.route}")
                                 )
                             }
                         }
@@ -446,103 +297,89 @@ private fun UniCleanMainShell(currentUserId: String) {
                             .fillMaxHeight(),
                         contentAlignment = Alignment.TopCenter
                     ) {
-                        val contentModifier = if (currentDest == AppDestination.TIKTOK) {
-                            Modifier.fillMaxSize()
-                        } else {
-                            Modifier
+                        Box(
+                            modifier = Modifier
                                 .fillMaxSize()
-                                .widthIn(max = 720.dp)
-                        }
-                        Box(modifier = contentModifier) {
-                            when (currentDest) {
-                                AppDestination.HOME -> if (showRepostScreen) {
-                                    RepostRemoverScreen(
-                                        config = activeConfig,
-                                        profile = profile,
-                                        reposts = reposts,
-                                        queueState = repostQueueState,
-                                        onBack = { showRepostScreen = false },
-                                        onStartQueue = { vm.startRepostQueue() },
-                                        onPauseResume = { vm.pauseOrResumeRepostQueue() },
-                                        onCancelQueue = { vm.cancelRepostQueue() },
-                                        onConfirmOutcome = { outcome -> vm.confirmCurrentRepostOutcome(outcome) },
-                                        onOpenInTikTok = { item -> vm.openRepostInWebView(item) },
-                                        onToggleWhitelist = { item -> vm.toggleRepostWhitelist(item) },
-                                        onRequeue = { item -> vm.requeueRepost(item) },
-                                        onDelete = { item -> vm.deleteRepost(item) },
-                                        onImportRawText = { raw -> vm.importRepostsRawText(raw) },
-                                        onAddManualUrl = { url, caption -> vm.addManualRepost(url, caption) },
-                                        onGoToTikTokScan = {
-                                            showRepostScreen = false
-                                            currentDest = AppDestination.TIKTOK
+                                .widthIn(max = 680.dp)
+                        ) {
+                            when (currentTab) {
+                                BottomTab.REPOST -> RepostClearTabScreen(
+                                    account = account,
+                                    config = config,
+                                    counters = counters,
+                                    reposts = reposts,
+                                    queueState = repostQueue,
+                                    onConnectClick = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_REPOST) },
+                                    onScanClick = { openBrowser(TIKTOK_PROFILE_URL, WebViewMode.CONNECT_REPOST) },
+                                    onClearClick = { vm.startRepostQueue() },
+                                    onPauseResume = { vm.pauseResumeRepostQueue() },
+                                    onCancelQueue = { vm.cancelRepostQueue() },
+                                    onMarkRemoved = { vm.confirmRepostOutcome(RepostStatus.REMOVED) },
+                                    onSkip = { vm.confirmRepostOutcome(RepostStatus.SKIPPED) },
+                                    onOpenVideo = { item ->
+                                        val target = item.videoUrl.trim().let {
+                                            if (it.startsWith("http://") || it.startsWith("https://")) it else TIKTOK_PROFILE_URL
                                         }
-                                    )
-                                } else {
-                                    HomeScreen(
-                                        config = activeConfig,
-                                        profile = profile,
-                                        following = following,
-                                        reposts = reposts,
-                                        isAdmin = isAdmin,
-                                        onConnectTikTok = { currentDest = AppDestination.TIKTOK },
-                                        onOpenAnalyze = { currentDest = AppDestination.ANALYZE },
-                                        onStartOneClickClean = {
-                                            currentDest = AppDestination.ANALYZE
-                                            vm.startGuidedQueue(autoAdvanceDemoStep = false)
-                                        },
-                                        onOpenRepostRemover = { showRepostScreen = true },
-                                        onScanReposts = { currentDest = AppDestination.TIKTOK },
-                                        onOpenAdmin = { currentDest = AppDestination.ADMIN },
-                                        onSignOut = performSignOut
-                                    )
-                                }
-                                AppDestination.ANALYZE -> AnalyzeQueueScreen(
-                                    config = activeConfig,
-                                    profile = profile,
-                                    following = following,
-                                    queueState = queueState,
-                                    onStartQueue = { vm.startGuidedQueue(autoAdvanceDemoStep = false) },
-                                    onPauseResume = { vm.pauseOrResumeQueue() },
-                                    onCancelQueue = { vm.cancelQueue() },
-                                    onConfirmOutcome = { outcome -> vm.confirmCurrentTargetOutcome(outcome) },
-                                    onOpenInTikTok = { item -> vm.openTargetInWebView(item) },
-                                    onToggleWhitelist = { item -> vm.toggleWhitelist(item) },
-                                    onRequeue = { item -> vm.requeueItem(item) },
-                                    onDeleteItem = { item -> vm.deleteItem(item) },
-                                    onImportRawText = { raw -> vm.importFromDocumentText(raw) },
-                                    onAddManualHandle = { handle, cat -> vm.addManualHandle(handle, cat) },
-                                    onGoToTikTokLogin = { currentDest = AppDestination.TIKTOK }
-                                )
-                                AppDestination.TIKTOK -> TikTokWebViewScreen(
-                                    pendingUrl = pendingUrl,
-                                    isSyncing = isSyncing,
-                                    onPendingUrlConsumed = { vm.clearPendingWebViewUrl() },
-                                    onSyncExtracted = { handle, total, entries ->
-                                        vm.onWebViewSyncCompleted(handle, total, entries)
-                                        if (entries.isNotEmpty()) {
-                                            currentDest = AppDestination.ANALYZE
-                                        }
+                                        openBrowser(target, WebViewMode.OPEN_TARGET)
                                     },
-                                    onSyncRepostsExtracted = { total, entries ->
-                                        vm.onWebViewRepostsSynced(total, entries)
-                                        if (entries.isNotEmpty()) {
-                                            showRepostScreen = true
-                                            currentDest = AppDestination.HOME
-                                        }
+                                    onToggleWhitelist = { vm.toggleRepostWhitelist(it) },
+                                    onRequeue = { vm.requeueRepost(it) },
+                                    onDelete = { vm.deleteRepost(it) },
+                                    onImportRaw = { vm.importRepostsText(it) },
+                                    onAddManualUrl = { vm.addManualRepost(it) },
+                                    onEditManualCount = { handle, count ->
+                                        vm.updateManualCounts(handle, account.totalFollowing, count)
                                     }
                                 )
-                                AppDestination.HISTORY -> HistoryScreen(logs = logs)
-                                AppDestination.ADMIN -> AdminPanelScreen(
-                                    isAdmin = isAdmin,
-                                    config = activeConfig,
-                                    adminUsersState = adminUsersState,
-                                    adminAuditState = adminAuditState,
-                                    isSaving = isAdminSaving,
-                                    onEnsureAdminDataLoaded = { vm.startAdminListenersIfNeeded() },
-                                    onSaveConfig = { draft -> vm.saveAdminConfig(draft) },
-                                    onUpdateUser = { user, bonus, suspended, reset ->
-                                        vm.adminUpdateUser(user, bonus, suspended, reset)
+
+                                BottomTab.FOLLOW -> FollowClearTabScreen(
+                                    account = account,
+                                    config = config,
+                                    counters = counters,
+                                    following = following,
+                                    queueState = followQueue,
+                                    onConnectClick = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_FOLLOW) },
+                                    onScanClick = { openBrowser(TIKTOK_PROFILE_URL, WebViewMode.CONNECT_FOLLOW) },
+                                    onClearClick = { vm.startFollowQueue() },
+                                    onPauseResume = { vm.pauseResumeFollowQueue() },
+                                    onCancelQueue = { vm.cancelFollowQueue() },
+                                    onMarkUnfollowed = { vm.confirmFollowOutcome(FollowingStatus.UNFOLLOWED) },
+                                    onSkip = { vm.confirmFollowOutcome(FollowingStatus.SKIPPED) },
+                                    onOpenProfile = { item ->
+                                        val cleanHandle = item.username.trim().removePrefix("@")
+                                        val target = if (cleanHandle.isNotBlank()) {
+                                            "https://www.tiktok.com/@$cleanHandle"
+                                        } else {
+                                            TIKTOK_PROFILE_URL
+                                        }
+                                        openBrowser(target, WebViewMode.OPEN_TARGET)
+                                    },
+                                    onToggleWhitelist = { vm.toggleFollowWhitelist(it) },
+                                    onRequeue = { vm.requeueFollow(it) },
+                                    onDelete = { vm.deleteFollow(it) },
+                                    onImportRaw = { vm.importFollowingText(it) },
+                                    onAddManualHandle = { vm.addManualFollow(it) },
+                                    onEditManualCount = { handle, count ->
+                                        vm.updateManualCounts(handle, count, account.totalReposts)
                                     }
+                                )
+
+                                BottomTab.SETTINGS -> SettingsScreen(
+                                    account = account,
+                                    config = config,
+                                    counters = counters,
+                                    logs = logs,
+                                    adminUnlocked = adminUnlocked,
+                                    onConnectTikTok = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_FOLLOW) },
+                                    onLogoutTikTok = {
+                                        clearTikTokWebViewCookies()
+                                        vm.logoutTikTok()
+                                    },
+                                    onTryUnlockAdmin = { vm.tryUnlockAdmin(it) },
+                                    onLockAdmin = { vm.lockAdmin() },
+                                    onSaveConfig = { vm.saveAdminConfig(it) },
+                                    onResetCounters = { vm.resetTodayCounters() },
+                                    onChangeAdminPin = { vm.changeAdminPin(it) }
                                 )
                             }
                         }
