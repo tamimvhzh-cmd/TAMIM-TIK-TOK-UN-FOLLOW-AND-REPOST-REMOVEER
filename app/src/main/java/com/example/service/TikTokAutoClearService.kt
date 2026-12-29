@@ -89,6 +89,19 @@ class TikTokAutoClearService : AccessibilityService() {
         val needsConfirmDialog: Boolean
     )
 
+    private enum class FollowScreenType {
+        FOLLOWING_LIST,
+        PROFILE_OR_VIDEO,
+        MAIN_HOME_NAV,
+        UNKNOWN
+    }
+
+    private data class FollowScreenAnalysis(
+        val screenType: FollowScreenType,
+        val liveFollowingCount: Int?,
+        val listIsExplicitlyEmpty: Boolean
+    )
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         store = LocalAppStore(applicationContext)
@@ -252,6 +265,7 @@ class TikTokAutoClearService : AccessibilityService() {
 
     private suspend fun runFollowClearLoop() {
         var emptyScrolls = 0
+        var unknownFrames = 0
         val screenH = resources.displayMetrics.heightPixels
         val screenW = resources.displayMetrics.widthPixels
 
@@ -270,9 +284,42 @@ class TikTokAutoClearService : AccessibilityService() {
                 continue
             }
 
-            // Handle any stray "Unfollow" confirmation popup first
+            // Handle any "Unfollow" confirmation modal before analyzing the underlying screen
             if (tryClickConfirmUnfollow()) {
                 delay(120L)
+                continue
+            }
+
+            // Guard against accidentally leaving the Following list OR reaching Following 0
+            val analysis = analyzeFollowScreen(root, screenW, screenH)
+            if (analysis.screenType == FollowScreenType.FOLLOWING_LIST) {
+                unknownFrames = 0
+                val liveCount = analysis.liveFollowingCount
+                if (liveCount == 0 || analysis.listIsExplicitlyEmpty) {
+                    finishFollowClearAtZero()
+                    break
+                }
+            } else if (analysis.screenType == FollowScreenType.PROFILE_OR_VIDEO) {
+                val recovered = recoverToFollowingList(screenW, screenH)
+                if (!recovered) {
+                    pauseAutomation("লিস্টে ফিরতে পারিনি — বিরতি")
+                    delay(400L)
+                } else {
+                    emptyScrolls = 0
+                    unknownFrames = 0
+                }
+                continue
+            } else if (analysis.screenType == FollowScreenType.MAIN_HOME_NAV) {
+                pauseAutomation("Following লিস্ট খুলে Resume চাপুন")
+                delay(400L)
+                continue
+            } else {
+                unknownFrames++
+                if (unknownFrames >= 6) {
+                    pauseAutomation("Following লিস্ট পাওয়া যায়নি")
+                    unknownFrames = 0
+                }
+                delay(180L)
                 continue
             }
 
@@ -285,8 +332,16 @@ class TikTokAutoClearService : AccessibilityService() {
                     if (!serviceScope.isActive || !isRunning || isPaused) break
                     if (!checkLimitsOrStop(AutoClearMode.FOLLOW)) return
 
+                    // Quick safety check: if an accidental click opened a profile/video mid-batch, stop & auto-back!
+                    val liveRoot = rootInActiveWindow
+                    val livePkg = liveRoot?.packageName?.toString().orEmpty()
+                    if (livePkg.isNotBlank() && livePkg !in AutoClearBridge.TIKTOK_PACKAGES) {
+                        pauseAutomation("TikTok অ্যাপে ফিরে যান")
+                        break
+                    }
+
                     clickedRowKeys.add(candidate.rowKey)
-                    val tapped = clickNodeFast(candidate.node)
+                    val tapped = clickFollowButtonOnly(candidate.node, screenW)
                     if (tapped) {
                         if (candidate.needsConfirmDialog) {
                             // "Friends" button opens a confirmation modal in TikTok
@@ -295,8 +350,26 @@ class TikTokAutoClearService : AccessibilityService() {
                         }
                         recordSuccessFast(AutoClearMode.FOLLOW, candidate.rowLabel.ifBlank { "TikTok account" })
                         delay(computeFollowDelayMs())
+
+                        // Verify we didn't accidentally enter a profile/video after the tap
+                        val postRoot = rootInActiveWindow
+                        if (postRoot != null) {
+                            val postCheck = analyzeFollowScreen(postRoot, screenW, screenH)
+                            if (postCheck.screenType == FollowScreenType.PROFILE_OR_VIDEO) {
+                                // Roll back the accidental click count so counters stay honest
+                                rollbackLastAccidentalClick()
+                                recoverToFollowingList(screenW, screenH)
+                                break
+                            } else if (postCheck.screenType == FollowScreenType.FOLLOWING_LIST &&
+                                (postCheck.liveFollowingCount == 0 || postCheck.listIsExplicitlyEmpty)
+                            ) {
+                                finishFollowClearAtZero()
+                                return
+                            }
+                        }
                     } else {
-                        delay(50L)
+                        // Node disappeared or shifted into a non-target button — break batch & re-scan cleanly
+                        break
                     }
                 }
                 flushPendingStats()
@@ -304,8 +377,13 @@ class TikTokAutoClearService : AccessibilityService() {
                 flushPendingStats()
                 emptyScrolls++
                 if (emptyScrolls >= 6) {
-                    stopAutomation()
-                    updatePillStatus("সম্পন্ন! ($sessionCount টি আনফলো)")
+                    val finalCheck = analyzeFollowScreen(rootInActiveWindow, screenW, screenH)
+                    if (finalCheck.liveFollowingCount == 0 || finalCheck.listIsExplicitlyEmpty) {
+                        finishFollowClearAtZero()
+                    } else {
+                        stopAutomation()
+                        updatePillStatus("সম্পন্ন! ($sessionCount টি আনফলো)")
+                    }
                     break
                 }
                 updatePillStatus("স্ক্রল করা হচ্ছে...")
@@ -313,6 +391,193 @@ class TikTokAutoClearService : AccessibilityService() {
                 clickedRowKeys.clear()
                 delay(280L)
             }
+        }
+    }
+
+    private suspend fun recoverToFollowingList(screenW: Int, screenH: Int): Boolean {
+        flushPendingStats()
+        updatePillStatus("প্রোফাইলে গেছে — ব্যাক করছে...")
+        for (attempt in 1..4) {
+            if (!serviceScope.isActive || !isRunning || isPaused) return false
+            val currentRoot = rootInActiveWindow
+            val pkg = currentRoot?.packageName?.toString().orEmpty()
+            if (pkg.isNotBlank() && pkg !in AutoClearBridge.TIKTOK_PACKAGES) return false
+
+            val check = analyzeFollowScreen(currentRoot, screenW, screenH)
+            if (check.screenType == FollowScreenType.FOLLOWING_LIST) {
+                clickedRowKeys.clear()
+                if (check.liveFollowingCount == 0 || check.listIsExplicitlyEmpty) {
+                    finishFollowClearAtZero()
+                    return true
+                }
+                updatePillStatus("আবার আনফলো শুরু হচ্ছে...")
+                delay(220L)
+                return true
+            }
+            if (check.screenType == FollowScreenType.MAIN_HOME_NAV) {
+                // Never press Back out of TikTok onto the phone's home screen
+                return false
+            }
+
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(420L)
+        }
+        val finalCheck = analyzeFollowScreen(rootInActiveWindow, screenW, screenH)
+        return if (finalCheck.screenType == FollowScreenType.FOLLOWING_LIST) {
+            clickedRowKeys.clear()
+            updatePillStatus("আবার আনফলো শুরু হচ্ছে...")
+            delay(200L)
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun finishFollowClearAtZero() {
+        flushPendingStats()
+        val acc = store.loadAccount()
+        if (acc.connected && acc.totalFollowing != 0) {
+            store.saveAccount(acc.copy(totalFollowing = 0))
+        }
+        stopAutomation()
+        updatePillStatus("সম্পন্ন! Following 0")
+    }
+
+    private fun rollbackLastAccidentalClick() {
+        if (sessionCount > 0) sessionCount--
+        if (pendingPersistCount > 0) pendingPersistCount--
+        if (pendingFollowDelta > 0) pendingFollowDelta--
+        mainHandler.post { countLabelView?.text = "$sessionCount" }
+    }
+
+    private fun analyzeFollowScreen(
+        root: AccessibilityNodeInfo?,
+        screenW: Int,
+        screenH: Int
+    ): FollowScreenAnalysis {
+        if (root == null) return FollowScreenAnalysis(FollowScreenType.UNKNOWN, null, false)
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var count = 0
+
+        var hasFollowingTab = false
+        var hasFollowersTab = false
+        var hasFriendsTab = false
+        var liveFollowingCount: Int? = null
+        var hasProfileSignals = false
+        var hasVideoSignals = false
+        var hasBackArrow = false
+        var listIsEmpty = false
+        var mainNavHits = 0
+
+        val tabMaxY = (screenH * 0.22f).toInt()
+        val profileSignalMaxY = (screenH * 0.48f).toInt()
+        val navMinY = (screenH * 0.85f).toInt()
+        val backMaxY = (screenH * 0.14f).toInt()
+        val backMaxX = (screenW * 0.18f).toInt()
+        val shareMinX = (screenW * 0.72f).toInt()
+        val followingTabRegex = Regex("""^following(?:\s+([\d,.]+[km]?))?$""", RegexOption.IGNORE_CASE)
+        val followersTabRegex = Regex("""^followers(?:\s+[\d,.]+[km]?)?$""", RegexOption.IGNORE_CASE)
+        val friendsTabRegex = Regex("""^friends(?:\s+[\d,.]+[km]?)?$""", RegexOption.IGNORE_CASE)
+        val mainNavTokens = setOf("home", "inbox", "profile", "discover", "shop")
+
+        while (queue.isNotEmpty() && count < 420) {
+            val node = queue.removeFirst()
+            count++
+
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val label = text.ifBlank { desc }
+            val lower = label.lowercase()
+
+            if (label.isNotBlank()) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+
+                // Detect bottom navigation bar (main TikTok Home/Inbox/Profile feed)
+                if (rect.centerY() >= navMinY && lower in mainNavTokens) {
+                    mainNavHits++
+                }
+
+                // Detect top-left back arrow
+                if (rect.centerY() <= backMaxY && rect.left <= backMaxX && lower.contains("back")) {
+                    hasBackArrow = true
+                }
+
+                // Detect own Following / Followers / Friends top tab bar
+                if (rect.centerY() in 1..tabMaxY) {
+                    val fMatch = followingTabRegex.matchEntire(label)
+                    if (fMatch != null) {
+                        hasFollowingTab = true
+                        val numToken = fMatch.groupValues.getOrNull(1).orEmpty()
+                        if (numToken.isNotBlank()) {
+                            liveFollowingCount = parseCountToken(numToken)
+                        }
+                    } else if (followersTabRegex.matches(label)) {
+                        hasFollowersTab = true
+                    } else if (friendsTabRegex.matches(label)) {
+                        hasFriendsTab = true
+                    }
+                }
+
+                // Detect user profile page signals (Message, Send a wave, Edit profile, Likes stat)
+                if (rect.centerY() <= profileSignalMaxY && (
+                        lower == "message" ||
+                            lower == "edit profile" ||
+                            lower == "send a" ||
+                            lower.startsWith("send a ") ||
+                            lower == "likes" ||
+                            lower == "follow back" && rect.width() > screenW * 0.25f && rect.centerX() < screenW * 0.65f
+                        )
+                ) {
+                    hasProfileSignals = true
+                }
+
+                // Detect video player signals (Share right icon, comment/message input bar, template chip)
+                if ((lower.startsWith("share") && rect.centerX() >= shareMinX && rect.centerY() in (screenH * 0.35f).toInt()..(screenH * 0.90f).toInt()) ||
+                    lower == "add 1st" ||
+                    lower.contains("try this template") ||
+                    lower.startsWith("add comment") ||
+                    (rect.centerY() >= navMinY && lower.startsWith("message "))
+                ) {
+                    hasVideoSignals = true
+                }
+
+                // Explicit empty following state text
+                if (lower.contains("no following") ||
+                    lower.contains("aren't following anyone") ||
+                    lower.contains("not following anyone")
+                ) {
+                    listIsEmpty = true
+                }
+            }
+
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+
+        val type = when {
+            hasVideoSignals || hasProfileSignals -> FollowScreenType.PROFILE_OR_VIDEO
+            hasFollowingTab && (hasFollowersTab || hasFriendsTab) -> FollowScreenType.FOLLOWING_LIST
+            mainNavHits >= 2 -> FollowScreenType.MAIN_HOME_NAV
+            hasBackArrow -> FollowScreenType.PROFILE_OR_VIDEO
+            else -> FollowScreenType.UNKNOWN
+        }
+        return FollowScreenAnalysis(type, liveFollowingCount, listIsEmpty)
+    }
+
+    private fun parseCountToken(raw: String): Int? {
+        val cleaned = raw.trim().replace(",", "").lowercase()
+        if (cleaned.isBlank()) return null
+        return try {
+            when {
+                cleaned.endsWith("k") -> (cleaned.dropLast(1).toDouble() * 1_000).toInt()
+                cleaned.endsWith("m") -> (cleaned.dropLast(1).toDouble() * 1_000_000).toInt()
+                else -> cleaned.toInt()
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -329,7 +594,8 @@ class TikTokAutoClearService : AccessibilityService() {
         var count = 0
         val minY = (screenH * 0.14f).toInt()
         val maxY = (screenH * 0.92f).toInt()
-        val minCenterX = (screenW * 0.45f).toInt()
+        val minCenterX = (screenW * 0.50f).toInt()
+        val maxBtnWidth = (screenW * 0.42f).toInt()
         val maxBtnHeight = (screenH * 0.10f).toInt()
         val overlayRect = getOverlayScreenRect()
         val hasWhitelist = whitelistedHandles.isNotEmpty()
@@ -351,7 +617,7 @@ class TikTokAutoClearService : AccessibilityService() {
                 val validPosition = !coveredByPill &&
                     rect.centerY() in minY..maxY &&
                     rect.centerX() >= minCenterX &&
-                    rect.width() > 30 &&
+                    rect.width() in 30..maxBtnWidth &&
                     rect.height() in 20..maxBtnHeight
 
                 if (validPosition) {
@@ -607,6 +873,49 @@ class TikTokAutoClearService : AccessibilityService() {
         for (i in 0 until node.childCount) {
             gatherText(node.getChild(i), sb, depth + 1)
         }
+    }
+
+    private fun clickFollowButtonOnly(node: AccessibilityNodeInfo, screenW: Int): Boolean {
+        // Refresh to verify TikTok hasn't recycled/shifted this row into a username or "Follow back" button
+        val refreshedOk = try {
+            node.refresh()
+        } catch (_: Exception) {
+            false
+        }
+        if (!refreshedOk) return false
+
+        val label = node.text?.toString()?.trim().orEmpty()
+            .ifBlank { node.contentDescription?.toString()?.trim().orEmpty() }
+            .lowercase()
+        if (label != "following" && label != "requested" && label != "friends") {
+            return false
+        }
+
+        val maxParentWidth = (screenW * 0.46f).toInt()
+        var clickable: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (clickable != null && depth < 4) {
+            val pRect = Rect()
+            clickable.getBoundsInScreen(pRect)
+            // Stop before ever clicking a full-width user row container (which opens their profile)
+            if (pRect.width() > maxParentWidth) break
+            if (clickable.isClickable && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            clickable = clickable.parent
+            depth++
+        }
+
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.isEmpty || rect.centerX() < screenW * 0.50f || rect.width() > maxParentWidth) {
+            return false
+        }
+        val overlayRect = getOverlayScreenRect()
+        if (overlayRect != null && overlayRect.contains(rect.centerX(), rect.centerY())) {
+            return false
+        }
+        return dispatchTapGesture(rect.exactCenterX(), rect.exactCenterY())
     }
 
     private fun clickNodeFast(node: AccessibilityNodeInfo): Boolean {
