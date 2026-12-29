@@ -1,0 +1,6 @@
+{
+  "name": "Tamim TT Repost & Follow RMV",
+  "description": "Tamim TT Repost & Follow RMV — TikTok following analyzer, repost remover, guided unfollow & repost clear queues with midnight blue unicorn theme and cloud admin panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

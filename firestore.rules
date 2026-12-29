@@ -1,0 +1,289 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Default-deny catch-all safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          'email' in request.auth.token &&
+          'email_verified' in request.auth.token &&
+          request.auth.token.email == 'tamimvhzh@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidAppConfig(data) {
+      return data.normalDailyLimit is int && data.normalDailyLimit >= 1 && data.normalDailyLimit <= 500 &&
+             data.ramadanDailyLimit is int && data.ramadanDailyLimit >= 1 && data.ramadanDailyLimit <= 500 &&
+             data.ramadanModeEnabled is bool &&
+             (!('repostDailyLimit' in data) || (data.repostDailyLimit is int && data.repostDailyLimit >= 1 && data.repostDailyLimit <= 500)) &&
+             data.maxPerHour is int && data.maxPerHour >= 1 && data.maxPerHour <= 100 &&
+             data.actionDelaySeconds is int && data.actionDelaySeconds >= 2 && data.actionDelaySeconds <= 120 &&
+             data.queueEnabled is bool &&
+             data.announcementBn is string && data.announcementBn.size() <= 300 &&
+             data.announcementEn is string && data.announcementEn.size() <= 300 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() <= 160 &&
+             data.role in ['USER', 'ADMIN'] &&
+             data.tiktokHandle is string && data.tiktokHandle.size() <= 60 &&
+             data.tiktokTotalFollowing is int && data.tiktokTotalFollowing >= 0 && data.tiktokTotalFollowing <= 100000 &&
+             (!('tiktokTotalReposts' in data) || (data.tiktokTotalReposts is int && data.tiktokTotalReposts >= 0 && data.tiktokTotalReposts <= 100000)) &&
+             data.todayDateKey is string && data.todayDateKey.size() == 10 &&
+             data.todayUnfollowedCount is int && data.todayUnfollowedCount >= 0 && data.todayUnfollowedCount <= 1000 &&
+             (!('todayRepostRemovedCount' in data) || (data.todayRepostRemovedCount is int && data.todayRepostRemovedCount >= 0 && data.todayRepostRemovedCount <= 1000)) &&
+             data.hourWindowKey is string && data.hourWindowKey.size() == 13 &&
+             data.hourWindowCount is int && data.hourWindowCount >= 0 && data.hourWindowCount <= 500 &&
+             data.bonusQuota is int && data.bonusQuota >= 0 && data.bonusQuota <= 200 &&
+             data.suspended is bool &&
+             (!('lastSyncedAt' in data) || data.lastSyncedAt == null || (data.lastSyncedAt is timestamp && data.lastSyncedAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFollowingItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 60 &&
+             data.displayName is string && data.displayName.size() <= 80 &&
+             data.category in ['CREATOR', 'NON_MUTUAL', 'MUTUAL', 'INACTIVE', 'GENERAL'] &&
+             data.whitelisted is bool &&
+             data.status in ['QUEUED', 'UNFOLLOWED', 'SKIPPED'] &&
+             data.source in ['WEBVIEW', 'IMPORT'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRepostItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.videoKey is string && data.videoKey.size() >= 1 && data.videoKey.size() <= 100 &&
+             data.videoUrl is string && data.videoUrl.size() >= 8 && data.videoUrl.size() <= 300 &&
+             data.creatorHandle is string && data.creatorHandle.size() <= 60 &&
+             data.caption is string && data.caption.size() <= 120 &&
+             data.whitelisted is bool &&
+             data.status in ['QUEUED', 'REMOVED', 'SKIPPED'] &&
+             data.source in ['WEBVIEW', 'IMPORT'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUnfollowLog(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.actionType in ['UNFOLLOW', 'SKIP', 'SYNC', 'IMPORT', 'PAUSE', 'REPOST_REMOVE', 'REPOST_SYNC'] &&
+             data.targetUsername is string && data.targetUsername.size() >= 1 && data.targetUsername.size() <= 100 &&
+             data.resultStatus in ['SUCCESS', 'SKIPPED', 'PAUSED', 'LIMIT_REACHED'] &&
+             data.modeUsed in ['NORMAL', 'RAMADAN'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAdminAuditLog(data) {
+      return data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorEmail is string && data.actorEmail.size() <= 160 &&
+             data.changeSummary is string && data.changeSummary.size() >= 1 && data.changeSummary.size() <= 400 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- Admin Registry ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(adminUid);
+    }
+
+    // --- Global App Configuration (singleton 'global') ---
+    match /appConfig/{configId} {
+      allow get: if isSignedIn() && configId == 'global';
+      allow list: if false;
+      allow create: if isAdmin() &&
+                       configId == 'global' &&
+                       incoming().keys().hasAll([
+                         'normalDailyLimit', 'ramadanDailyLimit', 'ramadanModeEnabled',
+                         'maxPerHour', 'actionDelaySeconds', 'queueEnabled',
+                         'announcementBn', 'announcementEn', 'updatedBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'normalDailyLimit', 'ramadanDailyLimit', 'ramadanModeEnabled',
+                         'repostDailyLimit', 'maxPerHour', 'actionDelaySeconds', 'queueEnabled',
+                         'announcementBn', 'announcementEn', 'updatedBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAppConfig(incoming());
+      allow update: if isAdmin() &&
+                       configId == 'global' &&
+                       isValidAppConfig(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'normalDailyLimit', 'ramadanDailyLimit', 'ramadanModeEnabled',
+                         'repostDailyLimit', 'maxPerHour', 'actionDelaySeconds', 'queueEnabled',
+                         'announcementBn', 'announcementEn', 'updatedBy', 'updatedAt'
+                       ]);
+      allow delete: if false;
+    }
+
+    // --- User Profiles (Strict PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isOwner(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       (incoming().role == 'USER' || isAdmin()) &&
+                       incoming().bonusQuota == 0 &&
+                       incoming().suspended == false &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'email', 'role', 'tiktokHandle',
+                         'tiktokTotalFollowing', 'todayDateKey', 'todayUnfollowedCount',
+                         'hourWindowKey', 'hourWindowCount', 'bonusQuota', 'suspended',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'role', 'tiktokHandle',
+                         'tiktokTotalFollowing', 'tiktokTotalReposts', 'todayDateKey',
+                         'todayUnfollowedCount', 'todayRepostRemovedCount',
+                         'hourWindowKey', 'hourWindowCount', 'bonusQuota', 'suspended',
+                         'lastSyncedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'role', 'bonusQuota', 'suspended', 'todayUnfollowedCount',
+                             'todayRepostRemovedCount', 'hourWindowCount', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           isOwner(userId) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'tiktokHandle', 'tiktokTotalFollowing',
+                             'tiktokTotalReposts', 'todayDateKey', 'todayUnfollowedCount',
+                             'todayRepostRemovedCount', 'hourWindowKey',
+                             'hourWindowCount', 'lastSyncedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // --- User's Analyzed Following List ---
+      match /following/{itemId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(itemId) &&
+                         isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'username', 'displayName', 'category',
+                           'whitelisted', 'status', 'source', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'username', 'displayName', 'category',
+                           'whitelisted', 'status', 'source', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidFollowingItem(incoming());
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(itemId) &&
+                         (isOwner(userId) || isAdmin()) &&
+                         isValidFollowingItem(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'category', 'whitelisted', 'status', 'updatedAt'
+                         ]);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isAdmin());
+      }
+
+      // --- User's Scanned/Imported TikTok Reposts ---
+      match /reposts/{repostId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(repostId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(repostId) &&
+                         isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'videoKey', 'videoUrl', 'creatorHandle',
+                           'caption', 'whitelisted', 'status', 'source', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'videoKey', 'videoUrl', 'creatorHandle',
+                           'caption', 'whitelisted', 'status', 'source', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRepostItem(incoming());
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(repostId) &&
+                         (isOwner(userId) || isAdmin()) &&
+                         isValidRepostItem(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'caption', 'whitelisted', 'status', 'updatedAt'
+                         ]);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(repostId) && (isOwner(userId) || isAdmin());
+      }
+
+      // --- Immutable Unfollow, Repost & Analysis History ---
+      match /logs/{logId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin());
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(logId) &&
+                         isOwner(userId) &&
+                         incoming().userId == userId &&
+                         incoming().keys().hasAll([
+                           'userId', 'actionType', 'targetUsername',
+                           'resultStatus', 'modeUsed', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'actionType', 'targetUsername',
+                           'resultStatus', 'modeUsed', 'createdAt'
+                         ]) &&
+                         isValidUnfollowLog(incoming());
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Immutable Admin Audit Logs ---
+    match /adminAuditLogs/{auditId} {
+      allow get: if isAdmin() && isValidId(auditId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(auditId) &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['actorUid', 'actorEmail', 'changeSummary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['actorUid', 'actorEmail', 'changeSummary', 'createdAt']) &&
+                       isValidAdminAuditLog(incoming());
+      allow update, delete: if false;
+    }
+  }
+}

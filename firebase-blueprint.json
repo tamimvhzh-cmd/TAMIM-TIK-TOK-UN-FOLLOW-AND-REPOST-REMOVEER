@@ -1,0 +1,163 @@
+{
+  "entities": {
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global admin-controlled safety limits, Ramadan mode, standalone repost daily limit, cooldown pacing, kill-switch, and announcements.",
+      "type": "object",
+      "properties": {
+        "normalDailyLimit": { "type": "integer", "description": "Daily unfollow limit on regular days (1-500)." },
+        "ramadanDailyLimit": { "type": "integer", "description": "Daily unfollow limit during Ramadan/special days (1-500)." },
+        "ramadanModeEnabled": { "type": "boolean", "description": "Whether Ramadan/special day limit is currently active for follows." },
+        "repostDailyLimit": { "type": "integer", "description": "Standalone daily repost removal limit (1-500)." },
+        "maxPerHour": { "type": "integer", "description": "Maximum unfollow/remove actions allowed per hour (1-100)." },
+        "actionDelaySeconds": { "type": "integer", "description": "Cooldown delay in seconds between actions (2-120)." },
+        "queueEnabled": { "type": "boolean", "description": "Emergency kill-switch controlling whether queues are enabled globally." },
+        "announcementBn": { "type": "string", "description": "Global Bengali notice banner text (0-300 chars)." },
+        "announcementEn": { "type": "string", "description": "Global English notice banner text (0-300 chars)." },
+        "updatedBy": { "type": "string", "description": "Admin email or UID who last changed settings." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": [
+        "normalDailyLimit",
+        "ramadanDailyLimit",
+        "ramadanModeEnabled",
+        "maxPerHour",
+        "actionDelaySeconds",
+        "queueEnabled",
+        "announcementBn",
+        "announcementEn",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, connected TikTok summary, daily follow & repost usage counters, and admin-managed quota flags.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "displayName": { "type": "string", "description": "Display name (1-80 chars)." },
+        "email": { "type": "string", "description": "Google account email (PII)." },
+        "role": { "type": "string", "enum": ["USER", "ADMIN"], "description": "Access role." },
+        "tiktokHandle": { "type": "string", "description": "Connected TikTok handle." },
+        "tiktokTotalFollowing": { "type": "integer", "description": "Total following count." },
+        "tiktokTotalReposts": { "type": "integer", "description": "Total repost count." },
+        "todayDateKey": { "type": "string", "description": "YYYY-MM-DD key for daily quota tracking." },
+        "todayUnfollowedCount": { "type": "integer", "description": "Follows removed today." },
+        "todayRepostRemovedCount": { "type": "integer", "description": "Reposts removed today." },
+        "hourWindowKey": { "type": "string", "description": "YYYY-MM-DD-HH key for hourly burst tracking." },
+        "hourWindowCount": { "type": "integer", "description": "Actions completed in current hour window." },
+        "bonusQuota": { "type": "integer", "description": "Admin-granted extra daily quota (0-200)." },
+        "suspended": { "type": "boolean", "description": "Whether the user is suspended by an admin." },
+        "lastSyncedAt": { "type": "string", "format": "date-time", "description": "Optional server timestamp of last TikTok sync." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "role",
+        "tiktokHandle",
+        "tiktokTotalFollowing",
+        "todayDateKey",
+        "todayUnfollowedCount",
+        "hourWindowKey",
+        "hourWindowCount",
+        "bonusQuota",
+        "suspended",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FollowingItem": {
+      "title": "FollowingItem",
+      "description": "An analyzed TikTok account in a user's following list.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "category": { "type": "string", "enum": ["CREATOR", "NON_MUTUAL", "MUTUAL", "INACTIVE", "GENERAL"] },
+        "whitelisted": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["QUEUED", "UNFOLLOWED", "SKIPPED"] },
+        "source": { "type": "string", "enum": ["WEBVIEW", "IMPORT"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "displayName", "category", "whitelisted", "status", "source", "createdAt", "updatedAt"]
+    },
+    "RepostItem": {
+      "title": "RepostItem",
+      "description": "A TikTok reposted video queued for clearing or kept via whitelist.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "videoKey": { "type": "string", "description": "Unique sanitized TikTok video ID or hash key." },
+        "videoUrl": { "type": "string", "description": "Full TikTok video URL (https://www.tiktok.com/...)." },
+        "creatorHandle": { "type": "string", "description": "Original video creator handle." },
+        "caption": { "type": "string", "description": "Short caption or label (0-120 chars)." },
+        "whitelisted": { "type": "boolean", "description": "Protected/kept when true." },
+        "status": { "type": "string", "enum": ["QUEUED", "REMOVED", "SKIPPED"], "description": "Clear status." },
+        "source": { "type": "string", "enum": ["WEBVIEW", "IMPORT"], "description": "Origin of entry." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "videoKey", "videoUrl", "creatorHandle", "caption", "whitelisted", "status", "source", "createdAt", "updatedAt"]
+    },
+    "UnfollowLog": {
+      "title": "UnfollowLog",
+      "description": "Immutable record of follow or repost cleanup & sync events.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["UNFOLLOW", "SKIP", "SYNC", "IMPORT", "PAUSE", "REPOST_REMOVE", "REPOST_SYNC"] },
+        "targetUsername": { "type": "string" },
+        "resultStatus": { "type": "string", "enum": ["SUCCESS", "SKIPPED", "PAUSED", "LIMIT_REACHED"] },
+        "modeUsed": { "type": "string", "enum": ["NORMAL", "RAMADAN"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "actionType", "targetUsername", "resultStatus", "modeUsed", "createdAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable log of administrative changes.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "changeSummary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "changeSummary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Global admin-controlled configuration singleton document ('global')."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user cloud profile and follow/repost quota tracking."
+    },
+    "/users/{userId}/following/{itemId}": {
+      "schema": { "$ref": "#/entities/FollowingItem" },
+      "description": "User's analyzed TikTok following items and whitelist flags."
+    },
+    "/users/{userId}/reposts/{repostId}": {
+      "schema": { "$ref": "#/entities/RepostItem" },
+      "description": "User's scanned or imported TikTok reposted videos and whitelist flags."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/UnfollowLog" },
+      "description": "Immutable unfollow, repost removal & sync history for the user."
+    },
+    "/adminAuditLogs/{auditId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable audit log for admin actions."
+    }
+  }
+}

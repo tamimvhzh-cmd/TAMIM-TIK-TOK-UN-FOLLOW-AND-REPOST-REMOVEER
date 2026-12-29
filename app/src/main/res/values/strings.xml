@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Tamim TT Repost &amp; Follow RMV</string>
+    <string name="brand_subtitle">Repost &amp; Follow Remover Studio</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_analyze">Analyze</string>
+    <string name="nav_tiktok">TikTok</string>
+    <string name="nav_history">History</string>
+    <string name="nav_admin">Admin</string>
+</resources>
