@@ -115,6 +115,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
 
@@ -131,6 +132,16 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
             echo "Generated temporary debug.keystore"
+          fi
+
+          # Restore app/google-services.json from optional secret if not committed in the repo
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            echo "Restored app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+          elif [ -f "app/google-services.json" ]; then
+            echo "Using repository app/google-services.json"
+          else
+            echo "::warning::app/google-services.json not found — APK will compile, but Google Sign-In requires committing app/google-services.json or setting GOOGLE_SERVICES_JSON_BASE64 secret."
           fi
 
           # Use signed release build only when all release secrets are configured
