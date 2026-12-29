@@ -480,11 +480,11 @@ private fun LocalAdminPanelView(
             MidnightUnicornCard {
                 Text("লিমিট কন্ট্রোল", style = MaterialTheme.typography.titleMedium, color = FrostWhite, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(10.dp))
-                LimitSlider("সাধারণ দিনের ফলো লিমিট", "${normalLimit.roundToInt()} / দিন", normalLimit, 5f..300f, GlowingSkyCyan) { normalLimit = it }
-                LimitSlider("রোজার দিনের ফলো লিমিট", "${ramadanLimit.roundToInt()} / দিন", ramadanLimit, 1f..200f, RamadanGold) { ramadanLimit = it }
-                LimitSlider("রিপোস্ট দৈনিক লিমিট", "${repostLimit.roundToInt()} / দিন", repostLimit, 1f..300f, PearlPinkGlint) { repostLimit = it }
-                LimitSlider("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "${maxPerHour.roundToInt()} / ঘণ্টা", maxPerHour, 1f..60f, CosmicPeriwinkle) { maxPerHour = it }
-                LimitSlider("কুলডাউন ডিলে", "${delaySec.roundToInt()}s", delaySec, 3f..60f, AuroraViolet) { delaySec = it }
+                LimitSlider("সাধারণ দিনের ফলো লিমিট", "${normalLimit.roundToInt()} / দিন", normalLimit, 50f..5000f, GlowingSkyCyan) { normalLimit = it }
+                LimitSlider("রোজার দিনের ফলো লিমিট", "${ramadanLimit.roundToInt()} / দিন", ramadanLimit, 1f..1000f, RamadanGold) { ramadanLimit = it }
+                LimitSlider("রিপোস্ট দৈনিক লিমিট", "${repostLimit.roundToInt()} / দিন", repostLimit, 10f..5000f, PearlPinkGlint) { repostLimit = it }
+                LimitSlider("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "${maxPerHour.roundToInt()} / ঘণ্টা", maxPerHour, 10f..1000f, CosmicPeriwinkle) { maxPerHour = it }
+                LimitSlider("কুলডাউন ডিলে", "${delaySec.roundToInt()}s", delaySec, 2f..60f, AuroraViolet) { delaySec = it }
             }
         }
 

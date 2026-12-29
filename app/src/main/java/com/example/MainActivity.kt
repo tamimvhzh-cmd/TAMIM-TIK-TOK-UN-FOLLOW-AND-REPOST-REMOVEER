@@ -65,6 +65,7 @@ import com.example.ui.components.BrandBackgroundBox
 import com.example.ui.screens.FollowClearTabScreen
 import com.example.ui.screens.RepostClearTabScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TIKTOK_EMAIL_LOGIN_URL
 import com.example.ui.screens.TikTokFullScreenBrowser
 import com.example.ui.screens.clearTikTokWebViewCookies
 import com.example.ui.theme.DeepAbyssNavy
@@ -76,7 +77,7 @@ import com.example.ui.theme.MistBlue
 import com.example.ui.theme.RoyalSlateBlue
 import com.example.ui.theme.UniCleanTheme
 
-private const val TIKTOK_LOGIN_URL = "https://www.tiktok.com/login"
+private const val TIKTOK_LOGIN_URL = TIKTOK_EMAIL_LOGIN_URL
 private const val TIKTOK_PROFILE_URL = "https://www.tiktok.com/profile"
 
 private enum class BottomTab(

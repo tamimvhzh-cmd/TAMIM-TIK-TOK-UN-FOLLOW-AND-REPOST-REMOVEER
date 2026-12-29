@@ -12,15 +12,15 @@ private val UniCleanColorScheme = darkColorScheme(
     primary = ElectricSapphire,
     onPrimary = FrostWhite,
     primaryContainer = ElevatedSapphire,
-    onPrimaryContainer = GlowingSkyCyan,
-    secondary = CosmicPeriwinkle,
+    onPrimaryContainer = PearlPinkGlint,
+    secondary = GlowingSkyCyan,
     onSecondary = ObsidianBlack,
     secondaryContainer = RoyalSlateBlue,
     onSecondaryContainer = FrostWhite,
     tertiary = AuroraViolet,
     onTertiary = ObsidianBlack,
     tertiaryContainer = DeepAbyssNavy,
-    onTertiaryContainer = PearlPinkGlint,
+    onTertiaryContainer = RamadanGold,
     background = ObsidianBlack,
     onBackground = FrostWhite,
     surface = MidnightVoid,
@@ -53,42 +53,39 @@ object UnicornBrushes {
     )
     val iridescentBorder = Brush.linearGradient(
         colors = listOf(
-            GlowingSkyCyan.copy(alpha = 0.72f),
-            CosmicPeriwinkle.copy(alpha = 0.55f),
-            AuroraViolet.copy(alpha = 0.45f),
-            PearlPinkGlint.copy(alpha = 0.30f)
+            ElectricSapphire.copy(alpha = 0.72f),
+            CosmicPeriwinkle.copy(alpha = 0.45f),
+            GlowingSkyCyan.copy(alpha = 0.55f)
         )
     )
     val subtleBorder = Brush.linearGradient(
         colors = listOf(
-            ElectricSapphire.copy(alpha = 0.38f),
-            NavyOutline.copy(alpha = 0.45f),
-            CosmicPeriwinkle.copy(alpha = 0.25f)
+            NavyOutline.copy(alpha = 0.85f),
+            NavyOutline.copy(alpha = 0.45f)
         )
     )
     val primaryAction = Brush.horizontalGradient(
         colors = listOf(
             ElectricSapphire,
-            CosmicPeriwinkle,
-            AuroraViolet.copy(alpha = 0.92f)
+            CosmicPeriwinkle
         )
     )
     val cyanSapphire = Brush.horizontalGradient(
         colors = listOf(
             GlowingSkyCyan,
-            ElectricSapphire
+            SafeEmerald
         )
     )
     val ramadanAccent = Brush.horizontalGradient(
         colors = listOf(
             RamadanGold,
-            PearlPinkGlint.copy(alpha = 0.85f)
+            AuroraViolet
         )
     )
     val cardSurface = Brush.verticalGradient(
         colors = listOf(
-            RoyalSlateBlue.copy(alpha = 0.85f),
-            DeepAbyssNavy.copy(alpha = 0.92f)
+            RoyalSlateBlue.copy(alpha = 0.90f),
+            DeepAbyssNavy.copy(alpha = 0.96f)
         )
     )
 }

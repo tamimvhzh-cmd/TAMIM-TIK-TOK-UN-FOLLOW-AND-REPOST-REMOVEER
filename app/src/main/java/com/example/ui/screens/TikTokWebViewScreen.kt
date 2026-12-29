@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -11,6 +14,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +26,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RepeatOn
-import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,6 +47,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,17 +82,37 @@ import com.example.ui.theme.NavyOutline
 import com.example.ui.theme.ObsidianBlack
 import com.example.ui.theme.PearlPinkGlint
 import com.example.ui.theme.SafeEmerald
+import com.example.ui.theme.WarningCoral
+import com.example.ui.theme.WarningCoralContainer
 import org.json.JSONObject
 
-private const val TIKTOK_LOGIN_URL = "https://www.tiktok.com/login"
+const val TIKTOK_EMAIL_LOGIN_URL = "https://www.tiktok.com/login/phone-or-email/email"
+private const val TIKTOK_PHONE_LOGIN_URL = "https://www.tiktok.com/login/phone-or-email/phone"
+private const val TIKTOK_DESKTOP_LOGIN_URL = "https://www.tiktok.com/login"
+private const val TIKTOK_HOME_URL = "https://www.tiktok.com/"
 private const val TIKTOK_PROFILE_URL = "https://www.tiktok.com/profile"
-private const val CLEAN_CHROME_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+private const val DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+private fun buildCleanMobileUserAgent(context: Context): String {
+    return try {
+        val def = WebSettings.getDefaultUserAgent(context)
+        def
+            .replace("; wv", "")
+            .replace(Regex("\\sVersion/\\d+\\.\\d+"), "")
+            .trim()
+            .ifBlank {
+                "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+            }
+    } catch (_: Exception) {
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun TikTokFullScreenBrowser(
-    initialUrl: String = TIKTOK_LOGIN_URL,
+    initialUrl: String = TIKTOK_EMAIL_LOGIN_URL,
     mode: WebViewMode,
     onClose: () -> Unit,
     onExtracted: (ExtractedTikTokProfile, Boolean /* returnToApp */) -> Unit
@@ -88,6 +122,8 @@ fun TikTokFullScreenBrowser(
     var pageProgress by remember { mutableIntStateOf(0) }
     var hasLoginCookie by remember { mutableStateOf(hasTikTokSessionCookie()) }
     var autoReturned by remember { mutableStateOf(false) }
+    var desktopMode by remember { mutableStateOf(false) }
+    var pageErrorMessage by remember { mutableStateOf<String?>(null) }
 
     BackHandler {
         if (webViewRef?.canGoBack() == true) {
@@ -101,6 +137,17 @@ fun TikTokFullScreenBrowser(
         onDispose {
             webViewRef?.stopLoading()
         }
+    }
+
+    fun navigateWithUa(url: String, useDesktop: Boolean) {
+        val wv = webViewRef ?: return
+        desktopMode = useDesktop
+        pageErrorMessage = null
+        val ctx = wv.context
+        wv.settings.userAgentString = if (useDesktop) DESKTOP_USER_AGENT else buildCleanMobileUserAgent(ctx)
+        wv.settings.useWideViewPort = true
+        wv.settings.loadWithOverviewMode = true
+        wv.loadUrl(url)
     }
 
     fun runExtract(returnToApp: Boolean) {
@@ -199,13 +246,13 @@ fun TikTokFullScreenBrowser(
             .fillMaxSize()
             .background(ObsidianBlack)
     ) {
-        // Slim Full-Screen Top Control Bar
+        // Slim Full-Screen Top Control Bar + Login Mode Switcher
         Surface(
             color = DeepAbyssNavy,
-            border = BorderStroke(1.dp, ElectricSapphire.copy(alpha = 0.28f)),
+            border = BorderStroke(1.dp, NavyOutline),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -222,9 +269,10 @@ fun TikTokFullScreenBrowser(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (hasLoginCookie) "লগইন সম্পন্ন — তথ্য নিন" else "TikTok অ্যাকাউন্ট লগইন",
+                            text = if (hasLoginCookie) "লগইন সম্পন্ন — তথ্য সিংক করুন" else "TikTok লগইন",
                             style = MaterialTheme.typography.titleSmall,
                             color = if (hasLoginCookie) SafeEmerald else GlowingSkyCyan,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -236,7 +284,12 @@ fun TikTokFullScreenBrowser(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = { webViewRef?.reload() }) {
+                    IconButton(
+                        onClick = {
+                            pageErrorMessage = null
+                            webViewRef?.reload()
+                        }
+                    ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Reload", tint = FrostWhite)
                     }
                     IconButton(
@@ -250,10 +303,56 @@ fun TikTokFullScreenBrowser(
                         )
                     }
                 }
+
+                // Helpful quick switchers so user is NEVER stuck on a blank /login modal
+                if (mode != WebViewMode.OPEN_TARGET) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        QuickWebChip(
+                            label = "ইমেইল",
+                            icon = Icons.Rounded.Email,
+                            selected = currentUrl.contains("/email") && !desktopMode,
+                            accent = ElectricSapphire,
+                            onClick = { navigateWithUa(TIKTOK_EMAIL_LOGIN_URL, useDesktop = false) }
+                        )
+                        QuickWebChip(
+                            label = "ফোন",
+                            icon = Icons.Rounded.PhoneAndroid,
+                            selected = currentUrl.contains("/phone") && !desktopMode,
+                            accent = GlowingSkyCyan,
+                            onClick = { navigateWithUa(TIKTOK_PHONE_LOGIN_URL, useDesktop = false) }
+                        )
+                        QuickWebChip(
+                            label = "ডেস্কটপ",
+                            icon = Icons.Rounded.Computer,
+                            selected = desktopMode,
+                            accent = AuroraViolet,
+                            onClick = {
+                                val nextDesktop = !desktopMode
+                                val target = if (nextDesktop) TIKTOK_DESKTOP_LOGIN_URL else TIKTOK_EMAIL_LOGIN_URL
+                                navigateWithUa(target, useDesktop = nextDesktop)
+                            }
+                        )
+                        QuickWebChip(
+                            label = "হোম",
+                            icon = Icons.Rounded.Home,
+                            selected = currentUrl.trimEnd('/') == TIKTOK_HOME_URL.trimEnd('/'),
+                            accent = SafeEmerald,
+                            onClick = { navigateWithUa(TIKTOK_HOME_URL, useDesktop = desktopMode) }
+                        )
+                    }
+                }
+
                 if (pageProgress in 1..99) {
                     LinearProgressIndicator(
                         progress = { pageProgress / 100f },
-                        color = GlowingSkyCyan,
+                        color = ElectricSapphire,
                         trackColor = NavyOutline,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -264,7 +363,40 @@ fun TikTokFullScreenBrowser(
             }
         }
 
-        // Full-Screen WebView (strictly blocks snssdk1233://, intent://, tiktok:// deep-link redirects!)
+        // Inline load error banner if page fails to load
+        if (pageErrorMessage != null) {
+            Surface(
+                color = WarningCoralContainer,
+                border = BorderStroke(1.dp, WarningCoral.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = WarningCoral, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = pageErrorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FrostWhite,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(
+                        onClick = {
+                            pageErrorMessage = null
+                            navigateWithUa(TIKTOK_DESKTOP_LOGIN_URL, useDesktop = true)
+                        }
+                    ) {
+                        Text("ডেস্কটপ", color = GlowingSkyCyan, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Full-Screen WebView (blocks snssdk1233://, intent://, tiktok:// redirects & handles popups inline)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -279,15 +411,20 @@ fun TikTokFullScreenBrowser(
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         settings.apply {
                             javaScriptEnabled = true
+                            javaScriptCanOpenWindowsAutomatically = true
                             domStorageEnabled = true
                             databaseEnabled = true
                             loadWithOverviewMode = true
                             useWideViewPort = true
                             setSupportZoom(true)
-                            builtInZoomControls = false
+                            builtInZoomControls = true
+                            displayZoomControls = false
+                            setSupportMultipleWindows(true)
                             cacheMode = WebSettings.LOAD_DEFAULT
                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                            userAgentString = CLEAN_CHROME_USER_AGENT
+                            mediaPlaybackRequiresUserGesture = true
+                            // Strip only '; wv' while keeping real device Chromium version for Sec-CH-UA parity
+                            userAgentString = buildCleanMobileUserAgent(ctx)
                         }
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(
@@ -301,6 +438,16 @@ fun TikTokFullScreenBrowser(
                             @Deprecated("Deprecated in Java")
                             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                                 return handleWebViewUrlOverride(view, url.orEmpty())
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true) {
+                                    pageErrorMessage = "পেজ লোড হয়নি (${error?.description ?: "নেটওয়ার্ক সমস্যা"})। 'ডেস্কটপ' বা রিলোড চাপুন।"
+                                }
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
@@ -327,6 +474,35 @@ fun TikTokFullScreenBrowser(
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 pageProgress = newProgress
                             }
+
+                            // Keep popup login / captcha windows inside this same WebView instead of going blank
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?
+                            ): Boolean {
+                                val mainView = view ?: return false
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                val popup = WebView(mainView.context).apply {
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            v: WebView?,
+                                            req: WebResourceRequest?
+                                        ): Boolean {
+                                            val target = req?.url?.toString().orEmpty()
+                                            if (!handleWebViewUrlOverride(mainView, target)) {
+                                                mainView.loadUrl(target)
+                                            }
+                                            v?.destroy()
+                                            return true
+                                        }
+                                    }
+                                }
+                                transport.webView = popup
+                                resultMsg.sendToTarget()
+                                return true
+                            }
                         }
                         loadUrl(initialUrl)
                     }
@@ -335,52 +511,89 @@ fun TikTokFullScreenBrowser(
             )
         }
 
-        // Bottom Sticky Sync Bar inside Full-Screen Browser
+        // Bottom Sticky Sync Bar inside Full-Screen Browser (short labels — no truncation!)
         Surface(
             color = DeepAbyssNavy,
-            border = BorderStroke(1.dp, ElectricSapphire.copy(alpha = 0.28f)),
+            border = BorderStroke(1.dp, NavyOutline),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (mode == WebViewMode.CONNECT_FOLLOW) {
                     OutlinedButton(
-                        onClick = { webViewRef?.loadUrl(TIKTOK_PROFILE_URL) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, GlowingSkyCyan.copy(alpha = 0.6f)),
+                        onClick = { navigateWithUa(TIKTOK_PROFILE_URL, useDesktop = desktopMode) },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, GlowingSkyCyan.copy(alpha = 0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = GlowingSkyCyan),
                         modifier = Modifier.height(48.dp)
                     ) {
                         Icon(Icons.Rounded.PersonRemove, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text("প্রোফাইল", maxLines = 1)
                     }
                 } else if (mode == WebViewMode.CONNECT_REPOST) {
                     OutlinedButton(
-                        onClick = { webViewRef?.loadUrl(TIKTOK_PROFILE_URL) },
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, AuroraViolet.copy(alpha = 0.6f)),
+                        onClick = { navigateWithUa(TIKTOK_PROFILE_URL, useDesktop = desktopMode) },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, PearlPinkGlint.copy(alpha = 0.65f)),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = PearlPinkGlint),
                         modifier = Modifier.height(48.dp)
                     ) {
                         Icon(Icons.Rounded.RepeatOn, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text("প্রোফাইল", maxLines = 1)
                     }
                 }
                 IridescentActionButton(
-                    text = if (mode == WebViewMode.OPEN_TARGET) "অ্যাপে ফিরে যান" else "সিংক করে অ্যাপে ফিরুন",
+                    text = if (mode == WebViewMode.OPEN_TARGET) "ফিরে যান" else "সেভ ও ফিরুন",
                     icon = Icons.Rounded.CheckCircle,
                     onClick = { runExtract(returnToApp = true) },
                     modifier = Modifier.weight(1f),
                     testTag = "webview_sync_and_return_button"
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickWebChip(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) accent.copy(alpha = 0.22f) else ObsidianBlack.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, if (selected) accent else NavyOutline),
+        modifier = Modifier.minimumInteractiveComponentSize()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) accent else MistBlue,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) FrostWhite else MistBlue,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1
+            )
         }
     }
 }
