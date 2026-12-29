@@ -258,7 +258,14 @@ fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     PolicyLine("ফলো (${config.activeMode.labelBn})", "${counters.effectiveFollowToday} / ${config.activeFollowDailyLimit}", GlowingSkyCyan)
                     PolicyLine("রিপোস্ট দৈনিক লিমিট", "${counters.effectiveRepostToday} / ${config.repostDailyLimit}", PearlPinkGlint)
-                    PolicyLine("অটো-ক্লিয়ার স্পিড", "${"%.1f".format(config.autoActionDelayMs / 1000f)} সেকেন্ড", AuroraViolet)
+                    val speedDisplay = if (config.autoActionDelayMs < 1000) {
+                        val perSec = (1000f / config.autoActionDelayMs.coerceAtLeast(120)).toInt().coerceAtLeast(1)
+                        "~$perSec/সেকেন্ড (${config.autoActionDelayMs}ms)"
+                    } else {
+                        val perMin = (60000f / config.autoActionDelayMs).toInt().coerceAtLeast(1)
+                        "~$perMin/মিনিট (${"%.1f".format(config.autoActionDelayMs / 1000f)}s)"
+                    }
+                    PolicyLine("অটো-ক্লিয়ার স্পিড", speedDisplay, AuroraViolet)
                 }
             }
 
@@ -498,8 +505,15 @@ private fun LocalAdminPanelView(
                 LimitSlider("সাধারণ দিনের ফলো লিমিট", "${normalLimit.roundToInt()} / দিন", normalLimit, 50f..5000f, GlowingSkyCyan) { normalLimit = it }
                 LimitSlider("রোজার দিনের ফলো লিমিট", "${ramadanLimit.roundToInt()} / দিন", ramadanLimit, 1f..1000f, RamadanGold) { ramadanLimit = it }
                 LimitSlider("রিপোস্ট দৈনিক লিমিট", "${repostLimit.roundToInt()} / দিন", repostLimit, 10f..5000f, PearlPinkGlint) { repostLimit = it }
-                LimitSlider("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "${maxPerHour.roundToInt()} / ঘণ্টা", maxPerHour, 10f..1000f, CosmicPeriwinkle) { maxPerHour = it }
-                LimitSlider("অটো-ক্লিয়ার বিরতি (গতি)", "${"%.1f".format(autoDelaySec)}s", autoDelaySec, 1f..10f, SafeEmerald) { autoDelaySec = it }
+                LimitSlider("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "${maxPerHour.roundToInt()} / ঘণ্টা", maxPerHour, 10f..10000f, CosmicPeriwinkle) { maxPerHour = it }
+                val autoRateLabel = if (autoDelaySec < 1f) {
+                    val perSec = (1f / autoDelaySec.coerceAtLeast(0.12f)).roundToInt().coerceAtLeast(1)
+                    "${(autoDelaySec * 1000f).roundToInt()}ms (~$perSec/সেকেন্ড)"
+                } else {
+                    val perMin = (60f / autoDelaySec).roundToInt().coerceAtLeast(1)
+                    "${"%.1f".format(autoDelaySec)}s (~$perMin/মি.)"
+                }
+                LimitSlider("অটো-ক্লিয়ার বিরতি (গতি)", autoRateLabel, autoDelaySec, 0.15f..10f, SafeEmerald) { autoDelaySec = it }
                 LimitSlider("ম্যানুয়াল কিউ ডিলে", "${delaySec.roundToInt()}s", delaySec, 2f..60f, AuroraViolet) { delaySec = it }
             }
         }
@@ -558,7 +572,7 @@ private fun LocalAdminPanelView(
                             repostDailyLimit = repostLimit.roundToInt(),
                             maxPerHour = maxPerHour.roundToInt(),
                             actionDelaySeconds = delaySec.roundToInt(),
-                            autoActionDelayMs = (autoDelaySec * 1000f).roundToInt().coerceIn(900, 60000),
+                            autoActionDelayMs = (autoDelaySec * 1000f).roundToInt().coerceIn(120, 60000),
                             queueEnabled = queueEnabled,
                             noticeBn = notice.trim()
                         )

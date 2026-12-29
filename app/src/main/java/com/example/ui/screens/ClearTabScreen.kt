@@ -1280,7 +1280,13 @@ private fun AutoClearAssistantCard(
     onStartClick: () -> Unit
 ) {
     val enabled = autoClearState.serviceEnabled
-    val speedText = "${"%.1f".format(delayMs / 1000f)}s গতি"
+    val speedText = if (delayMs < 1000) {
+        val perSec = (1000f / delayMs.coerceAtLeast(120)).toInt().coerceAtLeast(1)
+        "~$perSec/সেকেন্ড"
+    } else {
+        val estPerMin = (60000f / delayMs).toInt().coerceAtLeast(1)
+        "~$estPerMin/মিনিট"
+    }
     val guideText = if (mode == AutoClearMode.FOLLOW) {
         "আসল TikTok অ্যাপে Following লিস্ট খুলে ফ্লোটিং Start বাটন চাপুন — এক এক করে অটোমেটিক আনফলো হবে।"
     } else {

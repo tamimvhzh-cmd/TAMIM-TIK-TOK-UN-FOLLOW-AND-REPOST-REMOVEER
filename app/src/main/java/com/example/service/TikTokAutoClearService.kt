@@ -56,6 +56,7 @@ class TikTokAutoClearService : AccessibilityService() {
     private var modeLabelView: TextView? = null
     private var countLabelView: TextView? = null
     private var statusLabelView: TextView? = null
+    private var speedToggleBtn: TextView? = null
     private var playPauseBtn: TextView? = null
     private var stopBtn: TextView? = null
     private var pillContainer: LinearLayout? = null
@@ -72,6 +73,21 @@ class TikTokAutoClearService : AccessibilityService() {
     private var lastTikTokPackageSeenAt: Long = 0L
 
     private val clickedRowKeys = mutableSetOf<String>()
+    private var cachedWhitelist: Set<String> = emptySet()
+    private var cachedDelayMs: Long = 165L
+    private var pendingPersistCount: Int = 0
+    private var pendingFollowDelta: Int = 0
+    private var pendingRepostDelta: Int = 0
+    private var lastSuccessLabel: String = ""
+    private var lastSuccessMode: AutoClearMode = AutoClearMode.FOLLOW
+    private var lastPillRefreshAt: Long = 0L
+
+    private data class FollowCandidate(
+        val node: AccessibilityNodeInfo,
+        val rowKey: String,
+        val rowLabel: String,
+        val needsConfirmDialog: Boolean
+    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -196,8 +212,10 @@ class TikTokAutoClearService : AccessibilityService() {
         isRunning = true
         isPaused = false
         clickedRowKeys.clear()
+        cachedWhitelist = loadWhitelistedHandles()
+        cachedDelayMs = cfg.autoActionDelayMs.coerceIn(120, 60000).toLong()
         updateOverlayAppearance()
-        updatePillStatus(if (activeMode == AutoClearMode.FOLLOW) "আনফলো চলছে..." else "রিপোস্ট ক্লিয়ার চলছে...")
+        updatePillStatus(if (activeMode == AutoClearMode.FOLLOW) "টার্বো আনফলো চলছে..." else "রিপোস্ট ক্লিয়ার চলছে...")
 
         workerJob?.cancel()
         workerJob = serviceScope.launch {
@@ -212,6 +230,7 @@ class TikTokAutoClearService : AccessibilityService() {
     private fun pauseAutomation(reasonBn: String) {
         if (!isRunning) return
         isPaused = true
+        flushPendingStats()
         updatePillStatus(reasonBn)
         updateOverlayAppearance()
     }
@@ -221,6 +240,7 @@ class TikTokAutoClearService : AccessibilityService() {
         workerJob = null
         isRunning = false
         isPaused = false
+        flushPendingStats()
         clickedRowKeys.clear()
         updateOverlayAppearance()
         updatePillStatus("বন্ধ করা হয়েছে")
@@ -237,7 +257,7 @@ class TikTokAutoClearService : AccessibilityService() {
 
         while (serviceScope.isActive && isRunning) {
             if (isPaused) {
-                delay(300L)
+                delay(200L)
                 continue
             }
             if (!checkLimitsOrStop(AutoClearMode.FOLLOW)) break
@@ -246,36 +266,44 @@ class TikTokAutoClearService : AccessibilityService() {
             val pkg = root?.packageName?.toString().orEmpty()
             if (pkg.isNotBlank() && pkg !in AutoClearBridge.TIKTOK_PACKAGES) {
                 pauseAutomation("TikTok অ্যাপে ফিরে যান")
-                delay(500L)
-                continue
-            }
-
-            // First check if TikTok showed an "Unfollow" confirmation dialog
-            if (tryClickConfirmUnfollow()) {
                 delay(350L)
                 continue
             }
 
-            val whitelistedHandles = loadWhitelistedHandles()
-            val candidate = findNextFollowingButton(root, screenW, screenH, whitelistedHandles)
+            // Handle any stray "Unfollow" confirmation popup first
+            if (tryClickConfirmUnfollow()) {
+                delay(120L)
+                continue
+            }
 
-            if (candidate != null) {
+            // Single-pass batch scan: collects ALL visible unfollow buttons on screen in one traversal
+            val batch = findAllFollowingButtons(root, screenW, screenH, cachedWhitelist)
+
+            if (batch.isNotEmpty()) {
                 emptyScrolls = 0
-                val (node, rowKey, rowLabel) = candidate
-                clickedRowKeys.add(rowKey)
-                val tapped = clickNodeOrGesture(node)
-                if (tapped) {
-                    delay(420L)
-                    // Some accounts (e.g. Friends/Private) open a confirmation modal
-                    tryClickConfirmUnfollow()
-                    recordSuccess(AutoClearMode.FOLLOW, rowLabel.ifBlank { "TikTok account" })
-                    delay(computeActionDelayMs())
-                } else {
-                    delay(350L)
+                for (candidate in batch) {
+                    if (!serviceScope.isActive || !isRunning || isPaused) break
+                    if (!checkLimitsOrStop(AutoClearMode.FOLLOW)) return
+
+                    clickedRowKeys.add(candidate.rowKey)
+                    val tapped = clickNodeFast(candidate.node)
+                    if (tapped) {
+                        if (candidate.needsConfirmDialog) {
+                            // "Friends" button opens a confirmation modal in TikTok
+                            delay(120L)
+                            tryClickConfirmUnfollow()
+                        }
+                        recordSuccessFast(AutoClearMode.FOLLOW, candidate.rowLabel.ifBlank { "TikTok account" })
+                        delay(computeFollowDelayMs())
+                    } else {
+                        delay(50L)
+                    }
                 }
+                flushPendingStats()
             } else {
+                flushPendingStats()
                 emptyScrolls++
-                if (emptyScrolls >= 4) {
+                if (emptyScrolls >= 6) {
                     stopAutomation()
                     updatePillStatus("সম্পন্ন! ($sessionCount টি আনফলো)")
                     break
@@ -283,26 +311,28 @@ class TikTokAutoClearService : AccessibilityService() {
                 updatePillStatus("স্ক্রল করা হচ্ছে...")
                 performScrollDown(screenW, screenH)
                 clickedRowKeys.clear()
-                delay(950L)
+                delay(280L)
             }
         }
     }
 
-    private fun findNextFollowingButton(
+    private fun findAllFollowingButtons(
         root: AccessibilityNodeInfo?,
         screenW: Int,
         screenH: Int,
         whitelistedHandles: Set<String>
-    ): Triple<AccessibilityNodeInfo, String, String>? {
-        root ?: return null
+    ): List<FollowCandidate> {
+        root ?: return emptyList()
+        val results = mutableListOf<Pair<Int, FollowCandidate>>()
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
-        val visited = 0
-        var count = visited
+        var count = 0
         val minY = (screenH * 0.14f).toInt()
-        val maxY = (screenH * 0.90f).toInt()
+        val maxY = (screenH * 0.92f).toInt()
         val minCenterX = (screenW * 0.45f).toInt()
         val maxBtnHeight = (screenH * 0.10f).toInt()
+        val overlayRect = getOverlayScreenRect()
+        val hasWhitelist = whitelistedHandles.isNotEmpty()
 
         while (queue.isNotEmpty() && count < 450) {
             val node = queue.removeFirst()
@@ -317,24 +347,37 @@ class TikTokAutoClearService : AccessibilityService() {
             if (isTargetLabel) {
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
-                val validPosition = rect.centerY() in minY..maxY &&
+                val coveredByPill = overlayRect != null && overlayRect.contains(rect.centerX(), rect.centerY())
+                val validPosition = !coveredByPill &&
+                    rect.centerY() in minY..maxY &&
                     rect.centerX() >= minCenterX &&
                     rect.width() > 30 &&
                     rect.height() in 20..maxBtnHeight
 
                 if (validPosition) {
-                    val rowText = collectRowText(node)
+                    val rowText = if (hasWhitelist) collectRowText(node) else ""
                     val rowLower = rowText.lowercase()
-                    val isWhitelisted = whitelistedHandles.any { wl ->
+                    val isWhitelisted = hasWhitelist && whitelistedHandles.any { wl ->
                         wl.isNotBlank() && rowLower.contains(wl)
                     }
-                    val rowKey = "${rect.centerY() / 36}_${rowText.take(40)}"
+                    val rowKey = "${rect.centerY() / 28}_${lower}_${rowText.take(24)}"
                     if (!isWhitelisted && rowKey !in clickedRowKeys) {
-                        val firstToken = rowText
-                            .split(" ", "\n", "•")
-                            .firstOrNull { it.length in 2..32 && !it.equals(label, ignoreCase = true) }
-                            .orEmpty()
-                        return Triple(node, rowKey, firstToken)
+                        val firstToken = if (rowText.isNotBlank()) {
+                            rowText
+                                .split(" ", "\n", "•")
+                                .firstOrNull { it.length in 2..32 && !it.equals(label, ignoreCase = true) }
+                                .orEmpty()
+                        } else {
+                            label
+                        }
+                        results.add(
+                            rect.centerY() to FollowCandidate(
+                                node = node,
+                                rowKey = rowKey,
+                                rowLabel = firstToken,
+                                needsConfirmDialog = lower == "friends"
+                            )
+                        )
                     }
                 }
             }
@@ -343,7 +386,7 @@ class TikTokAutoClearService : AccessibilityService() {
                 node.getChild(i)?.let { queue.add(it) }
             }
         }
-        return null
+        return results.sortedBy { it.first }.map { it.second }
     }
 
     private fun tryClickConfirmUnfollow(): Boolean {
@@ -566,7 +609,7 @@ class TikTokAutoClearService : AccessibilityService() {
         }
     }
 
-    private fun clickNodeOrGesture(node: AccessibilityNodeInfo): Boolean {
+    private fun clickNodeFast(node: AccessibilityNodeInfo): Boolean {
         var clickable: AccessibilityNodeInfo? = node
         var depth = 0
         while (clickable != null && depth < 4) {
@@ -582,10 +625,12 @@ class TikTokAutoClearService : AccessibilityService() {
         return dispatchTapGesture(rect.exactCenterX(), rect.exactCenterY())
     }
 
+    private fun clickNodeOrGesture(node: AccessibilityNodeInfo): Boolean = clickNodeFast(node)
+
     private fun dispatchTapGesture(x: Float, y: Float): Boolean {
         return try {
             val path = Path().apply { moveTo(x, y) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 65L)
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
             dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         } catch (_: Exception) {
             false
@@ -596,13 +641,25 @@ class TikTokAutoClearService : AccessibilityService() {
         try {
             val x = screenW * 0.50f
             val path = Path().apply {
-                moveTo(x, screenH * 0.78f)
-                lineTo(x, screenH * 0.25f)
+                moveTo(x, screenH * 0.80f)
+                lineTo(x, screenH * 0.18f)
             }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 380L)
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 180L)
             dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         } catch (_: Exception) {
             // ignore
+        }
+    }
+
+    private fun getOverlayScreenRect(): Rect? {
+        val v = overlayView ?: return null
+        return try {
+            val loc = IntArray(2)
+            v.getLocationOnScreen(loc)
+            if (v.width <= 0 || v.height <= 0) null
+            else Rect(loc[0] - 8, loc[1] - 8, loc[0] + v.width + 8, loc[1] + v.height + 8)
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -640,13 +697,17 @@ class TikTokAutoClearService : AccessibilityService() {
             updatePillStatus("অ্যাডমিন বন্ধ রেখেছেন")
             return false
         }
-        val dailyLeft = if (mode == AutoClearMode.FOLLOW) cnt.remainingFollowToday(cfg) else cnt.remainingRepostToday(cfg)
+        val dailyLeft = if (mode == AutoClearMode.FOLLOW) {
+            (cnt.remainingFollowToday(cfg) - pendingFollowDelta).coerceAtLeast(0)
+        } else {
+            (cnt.remainingRepostToday(cfg) - pendingRepostDelta).coerceAtLeast(0)
+        }
         if (dailyLeft <= 0) {
             stopAutomation()
             updatePillStatus("আজকের লিমিট পূর্ণ!")
             return false
         }
-        if (cnt.remainingThisHour(cfg) <= 0) {
+        if (cnt.remainingThisHour(cfg) - (pendingFollowDelta + pendingRepostDelta) <= 0) {
             stopAutomation()
             updatePillStatus("ঘণ্টার লিমিট পূর্ণ!")
             return false
@@ -654,53 +715,116 @@ class TikTokAutoClearService : AccessibilityService() {
         return true
     }
 
-    private fun recordSuccess(mode: AutoClearMode, targetLabel: String) {
+    private fun recordSuccessFast(mode: AutoClearMode, targetLabel: String) {
         sessionCount++
+        pendingPersistCount++
+        if (mode == AutoClearMode.FOLLOW) pendingFollowDelta++ else pendingRepostDelta++
+        lastSuccessLabel = targetLabel
+        lastSuccessMode = mode
+
+        val now = System.currentTimeMillis()
+        if (now - lastPillRefreshAt >= 150L) {
+            lastPillRefreshAt = now
+            countLabelView?.text = "$sessionCount"
+        }
+        if (pendingPersistCount >= 6) {
+            flushPendingStats()
+        }
+    }
+
+    private fun flushPendingStats() {
+        val fDelta = pendingFollowDelta
+        val rDelta = pendingRepostDelta
+        val totalDelta = fDelta + rDelta
+        if (totalDelta <= 0) return
+
+        pendingPersistCount = 0
+        pendingFollowDelta = 0
+        pendingRepostDelta = 0
+
         val cfg = store.loadConfig()
         val old = store.loadCounters()
         val nextCnt = DailyCounters(
             dateKey = currentDateKey(),
-            followRemovedToday = old.effectiveFollowToday + if (mode == AutoClearMode.FOLLOW) 1 else 0,
-            repostRemovedToday = old.effectiveRepostToday + if (mode == AutoClearMode.REPOST) 1 else 0,
+            followRemovedToday = old.effectiveFollowToday + fDelta,
+            repostRemovedToday = old.effectiveRepostToday + rDelta,
             hourWindowKey = currentHourWindowKey(),
-            hourCount = old.effectiveHourCount + 1
+            hourCount = old.effectiveHourCount + totalDelta
         )
         store.saveCounters(nextCnt)
 
         val acc = store.loadAccount()
         if (acc.connected) {
-            val updatedAcc = if (mode == AutoClearMode.FOLLOW) {
-                acc.copy(totalFollowing = (acc.totalFollowing - 1).coerceAtLeast(0))
-            } else {
-                acc.copy(totalReposts = (acc.totalReposts - 1).coerceAtLeast(0))
-            }
+            val updatedAcc = acc.copy(
+                totalFollowing = (acc.totalFollowing - fDelta).coerceAtLeast(0),
+                totalReposts = (acc.totalReposts - rDelta).coerceAtLeast(0)
+            )
             store.saveAccount(updatedAcc)
         }
 
         store.appendLog(
-            action = if (mode == AutoClearMode.FOLLOW) LogActionType.UNFOLLOW else LogActionType.REPOST_REMOVE,
-            target = targetLabel.take(60),
+            action = if (lastSuccessMode == AutoClearMode.FOLLOW) LogActionType.UNFOLLOW else LogActionType.REPOST_REMOVE,
+            target = if (totalDelta > 1) "${lastSuccessLabel.take(40)} (+${totalDelta - 1})" else lastSuccessLabel.take(60),
             status = LogResultStatus.SUCCESS,
             mode = cfg.activeMode
         )
 
-        val used = if (mode == AutoClearMode.FOLLOW) nextCnt.effectiveFollowToday else nextCnt.effectiveRepostToday
-        val limit = if (mode == AutoClearMode.FOLLOW) cfg.activeFollowDailyLimit else cfg.repostDailyLimit
+        val used = if (lastSuccessMode == AutoClearMode.FOLLOW) nextCnt.effectiveFollowToday else nextCnt.effectiveRepostToday
+        val limit = if (lastSuccessMode == AutoClearMode.FOLLOW) cfg.activeFollowDailyLimit else cfg.repostDailyLimit
         AutoClearBridge.updateState {
             it.copy(
                 sessionRemoved = sessionCount,
                 dailyUsed = used,
                 dailyLimit = limit,
-                statusTextBn = if (mode == AutoClearMode.FOLLOW) "আনফলো: $sessionCount" else "রিপোস্ট রিমুভ: $sessionCount"
+                statusTextBn = if (lastSuccessMode == AutoClearMode.FOLLOW) "আনফলো: $sessionCount" else "রিপোস্ট রিমুভ: $sessionCount"
             )
         }
+        mainHandler.post { countLabelView?.text = "$sessionCount" }
+    }
+
+    private fun recordSuccess(mode: AutoClearMode, targetLabel: String) {
+        recordSuccessFast(mode, targetLabel)
+        flushPendingStats()
         updateOverlayAppearance()
     }
 
+    private fun computeFollowDelayMs(): Long {
+        val base = cachedDelayMs.coerceIn(120L, 60000L)
+        return if (base <= 250L) {
+            val jitter = Random.nextLong(-15L, 20L)
+            (base + jitter).coerceAtLeast(110L)
+        } else {
+            val jitter = Random.nextLong(-60L, 80L)
+            (base + jitter).coerceAtLeast(180L)
+        }
+    }
+
     private fun computeActionDelayMs(): Long {
-        val base = store.loadConfig().autoActionDelayMs.coerceIn(900, 60000).toLong()
-        val jitter = Random.nextLong(-350L, 450L)
-        return (base + jitter).coerceAtLeast(850L)
+        val base = cachedDelayMs.coerceIn(300L, 60000L)
+        val jitter = Random.nextLong(-60L, 80L)
+        return (base + jitter).coerceAtLeast(280L)
+    }
+
+    private fun cycleSpeedPreset() {
+        val cfg = store.loadConfig()
+        val nextMs = when {
+            cfg.autoActionDelayMs <= 220 -> 330   // ~3/sec (Fast)
+            cfg.autoActionDelayMs <= 500 -> 1000  // ~1/sec (Normal)
+            else -> 165                           // ~6/sec (Turbo)
+        }
+        cachedDelayMs = nextMs.toLong()
+        store.saveConfig(cfg.copy(autoActionDelayMs = nextMs))
+        updateOverlayAppearance()
+    }
+
+    private fun currentSpeedLabel(delayMs: Int): String {
+        return if (delayMs < 1000) {
+            val perSec = (1000f / delayMs.coerceAtLeast(120)).toInt().coerceAtLeast(1)
+            "⚡ $perSec/s"
+        } else {
+            val perMin = (60000f / delayMs).toInt().coerceAtLeast(1)
+            "⚡ $perMin/m"
+        }
     }
 
     // =========================================================================
@@ -718,7 +842,7 @@ class TikTokAutoClearService : AccessibilityService() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#F016181D"))
+                setColor(Color.parseColor("#FF16181D"))
                 setStroke(dp(1.5f), accentColor)
             }
             elevation = dp(8).toFloat()
@@ -778,17 +902,43 @@ class TikTokAutoClearService : AccessibilityService() {
         topRow.addView(sBtn)
         topRow.addView(closeBtn)
 
+        val bottomRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, 0)
+        }
+
         val statusView = TextView(this).apply {
             text = "প্রস্তুত"
             setTextColor(Color.parseColor("#A7ACB8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             maxLines = 1
-            setPadding(0, dp(3), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         statusLabelView = statusView
 
+        val speedBtn = TextView(this).apply {
+            text = currentSpeedLabel(store.loadConfig().autoActionDelayMs)
+            setTextColor(Color.parseColor("#00DFB8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#242833"))
+                setStroke(dp(1), Color.parseColor("#3A4152"))
+            }
+            setOnClickListener { cycleSpeedPreset() }
+        }
+        speedToggleBtn = speedBtn
+
+        bottomRow.addView(statusView)
+        bottomRow.addView(spacer(6))
+        bottomRow.addView(speedBtn)
+
         root.addView(topRow)
-        root.addView(statusView)
+        root.addView(bottomRow)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -883,12 +1033,13 @@ class TikTokAutoClearService : AccessibilityService() {
             pillContainer?.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(20).toFloat()
-                setColor(Color.parseColor("#F216181D"))
+                setColor(Color.parseColor("#FF16181D"))
                 setStroke(dp(1.5f), accentColor)
             }
             modeLabelView?.text = "${activeMode.labelBn} ক্লিয়ার"
             modeLabelView?.setTextColor(accentColor)
             countLabelView?.text = "$sessionCount"
+            speedToggleBtn?.text = currentSpeedLabel(store.loadConfig().autoActionDelayMs)
 
             playPauseBtn?.apply {
                 text = when {
