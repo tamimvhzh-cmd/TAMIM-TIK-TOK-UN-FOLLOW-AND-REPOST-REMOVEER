@@ -82,15 +82,11 @@ jobs:
           if [ ! -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -d "$SDK_ROOT/platforms/android-37" ]; then
             echo "Installing Android SDK Platform 37..."
             "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" \
-              || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37" \
-              || true
+              || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37"
           fi
 
-          # Compatibility symlink for API 37 minor-version folder naming
-          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
-            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
-          elif [ -d "$SDK_ROOT/platforms/android-37" ] && [ ! -e "$SDK_ROOT/platforms/android-37.0" ]; then
-            ln -s "$SDK_ROOT/platforms/android-37" "$SDK_ROOT/platforms/android-37.0"
+          if [ ! -d "$SDK_ROOT/build-tools/37.0.0" ] && [ ! -d "$SDK_ROOT/build-tools/36.0.0" ]; then
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "build-tools;37.0.0" || "$SDKMANAGER" --sdk_root="$SDK_ROOT" "build-tools;36.0.0" || true
           fi
 
           # Ensure common license hashes exist without overwriting hashes written by sdkmanager
@@ -102,6 +98,8 @@ jobs:
 
           echo "Installed platforms:"
           ls -1 "$SDK_ROOT/platforms" || true
+          echo "Installed build-tools:"
+          ls -1 "$SDK_ROOT/build-tools" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -155,24 +153,34 @@ jobs:
           set -euo pipefail
           mkdir -p release-output
 
+          TASK=":app:assembleDebug"
+          OUT_DIR="app/build/outputs/apk/debug"
+          OUT_NAME="Tamim-TT-Repost-Follow-RMV-v1.0.${{ github.run_number }}.apk"
           if [ "${{ steps.signing.outputs.build_mode }}" = "release" ]; then
-            ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --stacktrace
-            APK_SRC="$(find app/build/outputs/apk/release -name "*.apk" | head -n 1 || true)"
-            if [ -z "$APK_SRC" ]; then
-              echo "ERROR: No release APK found after assembleRelease"
-              exit 1
-            fi
-            cp "$APK_SRC" "release-output/Tamim-TT-Repost-Follow-RMV-v1.0.${{ github.run_number }}-release.apk"
-          else
-            ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --stacktrace
-            APK_SRC="$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1 || true)"
-            if [ -z "$APK_SRC" ]; then
-              echo "ERROR: No debug APK found after assembleDebug"
-              exit 1
-            fi
-            cp "$APK_SRC" "release-output/Tamim-TT-Repost-Follow-RMV-v1.0.${{ github.run_number }}.apk"
+            TASK=":app:assembleRelease"
+            OUT_DIR="app/build/outputs/apk/release"
+            OUT_NAME="Tamim-TT-Repost-Follow-RMV-v1.0.${{ github.run_number }}-release.apk"
           fi
 
+          set +e
+          ./gradlew "$TASK" --no-daemon --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" --stacktrace 2>&1 | tee gradle-build.log
+          BUILD_CODE=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$BUILD_CODE" -ne 0 ]; then
+            echo ""
+            echo "================ GRADLE ERROR SUMMARY ================"
+            grep -E "FAILED|FAILURE:|What went wrong:|Caused by:|e: file://|ERROR:" gradle-build.log | head -n 40 || true
+            echo "======================================================"
+            exit "$BUILD_CODE"
+          fi
+
+          APK_SRC="$(find "$OUT_DIR" -name "*.apk" | head -n 1 || true)"
+          if [ -z "$APK_SRC" ]; then
+            echo "ERROR: No APK found in $OUT_DIR after $TASK"
+            exit 1
+          fi
+          cp "$APK_SRC" "release-output/$OUT_NAME"
           ls -lh release-output/
 
       - name: Upload APK as Workflow Artifact

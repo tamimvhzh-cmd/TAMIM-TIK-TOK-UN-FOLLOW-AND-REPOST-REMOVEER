@@ -161,10 +161,10 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val logoPreview = if (LocalInspectionMode.current) {
-                    painterResource(R.drawable.ic_uniclean_logo_1798564565617)
+                    painterResource(R.drawable.ic_tamim_logo)
                 } else null
                 AsyncImage(
-                    model = R.drawable.ic_uniclean_logo_1798564565617,
+                    model = R.drawable.ic_tamim_logo,
                     contentDescription = "Tamim TT Repost and Follow RMV logo",
                     placeholder = logoPreview,
                     error = logoPreview,
