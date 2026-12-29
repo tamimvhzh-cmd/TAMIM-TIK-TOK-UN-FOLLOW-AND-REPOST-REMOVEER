@@ -78,6 +78,9 @@ class TikTokAutoClearService : AccessibilityService() {
         store = LocalAppStore(applicationContext)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         AutoClearBridge.attachService(this)
+        AutoClearBridge.consumePendingOverlayMode()?.let { mode ->
+            showOverlay(mode)
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -85,8 +88,11 @@ class TikTokAutoClearService : AccessibilityService() {
         if (pkg in AutoClearBridge.TIKTOK_PACKAGES) {
             lastTikTokPackageSeenAt = System.currentTimeMillis()
         } else if (isRunning && !isPaused && pkg.isNotBlank() && pkg != packageName && pkg != "com.android.systemui") {
-            // Pause immediately if user switches out of TikTok to prevent accidental taps elsewhere
-            pauseAutomation("TikTok বন্ধ — বিরতি")
+            // Confirm active window genuinely left TikTok (ignores keyboards, ColorOS smart sidebar, etc.)
+            val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+            if (activePkg.isNotBlank() && activePkg !in AutoClearBridge.TIKTOK_PACKAGES && activePkg != packageName) {
+                pauseAutomation("TikTok বন্ধ — বিরতি")
+            }
         }
     }
 

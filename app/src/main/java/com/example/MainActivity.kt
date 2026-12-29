@@ -423,6 +423,9 @@ private fun TamimAppRoot() {
             onOpenSettings = {
                 showDisclosureDialog = false
                 AutoClearBridge.openAccessibilitySettings(context)
+            },
+            onOpenAppInfo = {
+                AutoClearBridge.openAppInfoSettings(context)
             }
         )
     }

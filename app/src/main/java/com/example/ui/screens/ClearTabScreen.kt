@@ -210,7 +210,7 @@ fun RepostClearTabScreen(
                 onClearClick = {
                     if (queuedCount > 0) onClearClick() else showEmptyHelpDialog = true
                 },
-                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ক্লিয়ার শুরু করুন"
+                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ম্যানুয়াল কিউ / ফাইল ইমপোর্ট"
             )
         }
 
@@ -473,7 +473,7 @@ fun FollowClearTabScreen(
                 onClearClick = {
                     if (queuedCount > 0) onClearClick() else showEmptyHelpDialog = true
                 },
-                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ক্লিয়ার শুরু করুন"
+                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ম্যানুয়াল কিউ / ফাইল ইমপোর্ট"
             )
         }
 
@@ -983,13 +983,30 @@ private fun TotalCounterHeroCard(
                     .clip(CircleShape)
             )
             Spacer(Modifier.height(18.dp))
-            IridescentActionButton(
-                text = clearLabel,
-                icon = icon,
-                onClick = onClearClick,
-                modifier = Modifier.fillMaxWidth(),
-                testTag = clearButtonTag
-            )
+            if (queuedCount > 0) {
+                IridescentActionButton(
+                    text = clearLabel,
+                    icon = icon,
+                    onClick = onClearClick,
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = clearButtonTag
+                )
+            } else {
+                OutlinedButton(
+                    onClick = onClearClick,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, NavyOutline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MistBlue),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag(clearButtonTag)
+                ) {
+                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(clearLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
     }
 }
@@ -1348,7 +1365,8 @@ private fun AutoClearAssistantCard(
 @Composable
 fun AccessibilityDisclosureDialog(
     onDismiss: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenAppInfo: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1359,32 +1377,81 @@ fun AccessibilityDisclosureDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Rounded.SettingsAccessibility, contentDescription = null, tint = SafeEmerald)
-                Text("Accessibility অনুমতি", color = FrostWhite, fontWeight = FontWeight.Bold)
+                Text("Tamim TT Auto Clear চালু করুন", color = FrostWhite, fontWeight = FontWeight.Bold)
             }
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "এই অ্যাপটি শুধুমাত্র আপনার নির্দেশে (ফ্লোটিং Start বাটন চাপলে) আসল TikTok অ্যাপে ইংরেজি Following / Requested এবং Share → Remove repost বাটনে ট্যাপ করতে Accessibility Service ব্যবহার করে।",
+                    text = "শুধুমাত্র আপনার নির্দেশে (ফ্লোটিং Start বাটন চাপলে) আসল TikTok অ্যাপে Following / Requested এবং Share → Remove repost বাটনে ট্যাপ করতে Accessibility Service ব্যবহার করা হয়। কোনো পাসওয়ার্ড বা মেসেজ সংগ্রহ করে না।",
                     style = MaterialTheme.typography.bodySmall,
                     color = FrostWhite
                 )
-                Text(
-                    text = "এটি কোনো পাসওয়ার্ড, মেসেজ বা ব্যক্তিগত তথ্য সংগ্রহ করে না এবং অন্য কোনো অ্যাপে কাজ করে না।",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MistBlue
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianBlack,
+                    border = BorderStroke(1.dp, SafeEmerald.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "চালু করার সঠিক নিয়ম:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = SafeEmerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "১. নিচের 'সেটিংস খুলুন' চাপুন",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FrostWhite
+                        )
+                        Text(
+                            text = "২. একদম নিচে More → Downloaded apps (বা Installed apps) এ ঢুকুন",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FrostWhite
+                        )
+                        Text(
+                            text = "৩. 'Tamim TT Auto Clear' এ ঢুকে ON করুন",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = FrostWhite
+                        )
+                        Text(
+                            text = "('Accessibility button' বা সবুজ '...' মেনুতে ঢুকবেন না!)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WarningCoral,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = ObsidianBlack,
                     border = BorderStroke(1.dp, RamadanGold.copy(alpha = 0.5f))
                 ) {
-                    Text(
-                        text = "Android 13+ ফোনে যদি 'Restricted setting' দেখায়: Settings → Apps → এই অ্যাপ → উপরে ⋮ (৩ ডট) → 'Allow restricted settings' চালু করে তারপর 'Tamim TT Auto Clear' অন করুন।",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = RamadanGold,
-                        modifier = Modifier.padding(10.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Android 13+ ফোনে যদি 'Restricted setting' দেখায়: নিচের বাটনে চেপে উপরে ⋮ (৩ ডট) → 'Allow restricted settings' অন করুন।",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RamadanGold
+                        )
+                        OutlinedButton(
+                            onClick = onOpenAppInfo,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, RamadanGold.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RamadanGold),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("disclosure_open_app_info_btn")
+                        ) {
+                            Text("App Info খুলুন (Restricted settings)")
+                        }
+                    }
                 }
             }
         },

@@ -3,6 +3,7 @@ package com.example.service
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import android.text.TextUtils
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,9 +40,18 @@ object AutoClearBridge {
     @Volatile
     private var serviceInstance: TikTokAutoClearService? = null
 
+    @Volatile
+    private var pendingOverlayMode: AutoClearMode? = null
+
     fun attachService(service: TikTokAutoClearService) {
         serviceInstance = service
         _state.update { it.copy(serviceEnabled = true, statusTextBn = "অ্যাসিস্ট্যান্ট চালু") }
+    }
+
+    fun consumePendingOverlayMode(): AutoClearMode? {
+        val mode = pendingOverlayMode
+        pendingOverlayMode = null
+        return mode
     }
 
     fun detachService() {
@@ -84,7 +94,13 @@ object AutoClearBridge {
                 }
             )
         }
-        serviceInstance?.showOverlay(mode)
+        val service = serviceInstance
+        if (service != null) {
+            pendingOverlayMode = null
+            service.showOverlay(mode)
+        } else {
+            pendingOverlayMode = mode
+        }
         return launchTikTokApp(context)
     }
 
@@ -119,6 +135,25 @@ object AutoClearBridge {
     fun openAccessibilitySettings(context: Context) {
         try {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+            } catch (_: Exception) {
+                // ignore
+            }
+        }
+    }
+
+    fun openAppInfoSettings(context: Context) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
