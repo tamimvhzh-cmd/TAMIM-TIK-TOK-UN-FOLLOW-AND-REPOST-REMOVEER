@@ -96,7 +96,8 @@ fun SettingsScreen(
     counters: DailyCounters,
     logs: List<UnfollowLog>,
     adminUnlocked: Boolean,
-    onConnectTikTok: () -> Unit,
+    isConnecting: Boolean,
+    onConnectUsername: (String) -> Unit,
     onLogoutTikTok: () -> Unit,
     onTryUnlockAdmin: (String) -> Boolean,
     onLockAdmin: () -> Unit,
@@ -106,6 +107,7 @@ fun SettingsScreen(
 ) {
     var showPinDialog by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var showConnectDialog by remember { mutableStateOf(false) }
 
     if (adminUnlocked) {
         LocalAdminPanelView(
@@ -205,7 +207,7 @@ fun SettingsScreen(
                             IridescentActionButton(
                                 text = "কানেক্ট করুন",
                                 icon = Icons.Rounded.Link,
-                                onClick = onConnectTikTok,
+                                onClick = { showConnectDialog = true },
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "settings_connect_button"
                             )
@@ -350,6 +352,18 @@ fun SettingsScreen(
                 val ok = onTryUnlockAdmin(pin)
                 if (ok) showPinDialog = false
                 ok
+            }
+        )
+    }
+
+    if (showConnectDialog) {
+        ConnectTikTokDialog(
+            isConnecting = isConnecting,
+            accent = GlowingSkyCyan,
+            onDismiss = { showConnectDialog = false },
+            onConfirm = { handle ->
+                showConnectDialog = false
+                onConnectUsername(handle)
             }
         )
     }

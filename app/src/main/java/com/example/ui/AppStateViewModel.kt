@@ -19,6 +19,7 @@ import com.example.data.RepostItem
 import com.example.data.RepostQueueState
 import com.example.data.RepostStatus
 import com.example.data.TikTokImportParser
+import com.example.data.TikTokPublicProfileFetcher
 import com.example.data.UnfollowLog
 import com.example.data.currentDateKey
 import com.example.data.currentHourWindowKey
@@ -85,6 +86,9 @@ class AppStateViewModel(
 
     private val _adminUnlocked = MutableStateFlow(false)
     val adminUnlocked: StateFlow<Boolean> = _adminUnlocked.asStateFlow()
+
+    private val _isConnecting = MutableStateFlow(false)
+    val isConnecting: StateFlow<Boolean> = _isConnecting.asStateFlow()
 
     fun clearToast() {
         _toastMessage.value = null
@@ -207,6 +211,74 @@ class AppStateViewModel(
             syncedFollowCount > 0 -> "ফলো সিংক সফল: $syncedFollowCount টি পাওয়া গেছে।"
             syncedRepostCount > 0 -> "রিপোস্ট সিংক সফল: $syncedRepostCount টি পাওয়া গেছে।"
             else -> "TikTok অ্যাকাউন্ট কানেক্ট হয়েছে (${updatedAccount.username})"
+        }
+    }
+
+    fun connectByUsername(rawHandle: String) {
+        val cleaned = rawHandle
+            .trim()
+            .removePrefix("https://www.tiktok.com/")
+            .removePrefix("http://www.tiktok.com/")
+            .removePrefix("https://tiktok.com/")
+            .substringBefore("?")
+            .substringBefore("/")
+            .removePrefix("@")
+            .replace(Regex("[^A-Za-z0-9_.]"), "")
+        if (cleaned.isBlank()) {
+            _toastMessage.value = "সঠিক TikTok @username লিখুন।"
+            return
+        }
+        if (_isConnecting.value) return
+        _isConnecting.value = true
+        viewModelScope.launch {
+            try {
+                val fetched = TikTokPublicProfileFetcher.fetch(cleaned)
+                val current = _account.value
+                val finalHandle = fetched.username.ifBlank { "@$cleaned" }
+                val updated = ConnectedTikTokAccount(
+                    connected = true,
+                    username = finalHandle,
+                    displayName = fetched.displayName.ifBlank { cleaned },
+                    avatarUrl = fetched.avatarUrl.ifBlank {
+                        if (current.username.equals(finalHandle, ignoreCase = true)) current.avatarUrl else ""
+                    },
+                    totalFollowing = if (fetched.totalFollowing > 0) {
+                        maxOf(fetched.totalFollowing, _following.value.size)
+                    } else {
+                        maxOf(current.totalFollowing, _following.value.size)
+                    },
+                    totalReposts = if (fetched.totalReposts > 0) {
+                        maxOf(fetched.totalReposts, _reposts.value.size)
+                    } else {
+                        maxOf(current.totalReposts, _reposts.value.size)
+                    },
+                    lastSyncedAt = System.currentTimeMillis()
+                )
+                store.saveAccount(updated)
+                _account.value = updated
+                _logs.value = store.appendLog(
+                    LogActionType.SYNC,
+                    updated.username,
+                    LogResultStatus.SUCCESS,
+                    _config.value.activeMode
+                )
+                _toastMessage.value = if (fetched.fetchedFromWeb) {
+                    "কানেক্ট সফল: ${updated.username}"
+                } else {
+                    "কানেক্ট হয়েছে: ${updated.username} (পাবলিক ডেটা সীমিত, পেন্সিল আইকন দিয়ে সংখ্যা সেট করতে পারেন)"
+                }
+            } finally {
+                _isConnecting.value = false
+            }
+        }
+    }
+
+    fun syncConnectedProfile() {
+        val handle = _account.value.username.trim().removePrefix("@")
+        if (handle.isNotBlank() && handle != "tiktok_user") {
+            connectByUsername(handle)
+        } else {
+            _toastMessage.value = "আগে আপনার TikTok @username দিয়ে কানেক্ট করুন।"
         }
     }
 

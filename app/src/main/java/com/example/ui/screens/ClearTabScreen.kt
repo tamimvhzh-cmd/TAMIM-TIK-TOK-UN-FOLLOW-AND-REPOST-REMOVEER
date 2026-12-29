@@ -24,8 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Link
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -51,6 +54,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -105,8 +109,10 @@ fun RepostClearTabScreen(
     counters: DailyCounters,
     reposts: List<RepostItem>,
     queueState: RepostQueueState,
-    onConnectClick: () -> Unit,
-    onScanClick: () -> Unit,
+    isConnecting: Boolean,
+    onConnectUsername: (String) -> Unit,
+    onOpenExternalTikTok: () -> Unit,
+    onSyncProfile: () -> Unit,
     onClearClick: () -> Unit,
     onPauseResume: () -> Unit,
     onCancelQueue: () -> Unit,
@@ -123,18 +129,23 @@ fun RepostClearTabScreen(
     if (!account.connected) {
         ConnectAccountPromptCard(
             title = "রিপোস্ট ক্লিয়ার",
-            subtitle = "প্রথমে আপনার TikTok অ্যাকাউন্ট কানেক্ট করুন। কানেক্ট করলে আপনার মোট রিপোস্ট সংখ্যা দেখাবে এবং এক ক্লিকে ক্লিয়ার করতে পারবেন।",
+            subtitle = "আপনার TikTok @username লিখুন — সাথে সাথেই আপনার প্রোফাইল কানেক্ট হয়ে যাবে (কোনো সাদা স্ক্রিন ছাড়াই)।",
             icon = Icons.Rounded.RepeatOn,
             accent = PearlPinkGlint,
+            isConnecting = isConnecting,
+            inputTag = "repost_username_input",
             buttonTag = "repost_connect_button",
-            onConnectClick = onConnectClick
+            onConnectUsername = onConnectUsername,
+            onOpenExternalTikTok = onOpenExternalTikTok
         )
         return
     }
 
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var showAddDialog by remember { mutableStateOf(false) }
     var showEditCountDialog by remember { mutableStateOf(false) }
+    var showEmptyHelpDialog by remember { mutableStateOf(false) }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val txt = try {
@@ -159,7 +170,7 @@ fun RepostClearTabScreen(
                 account = account,
                 title = "রিপোস্ট ক্লিয়ার",
                 accent = PearlPinkGlint,
-                onSyncClick = onScanClick,
+                onSyncClick = onSyncProfile,
                 onEditClick = { showEditCountDialog = true }
             )
         }
@@ -178,9 +189,9 @@ fun RepostClearTabScreen(
                 icon = Icons.Rounded.RepeatOn,
                 clearButtonTag = "repost_clear_button",
                 onClearClick = {
-                    if (queuedCount > 0) onClearClick() else onScanClick()
+                    if (queuedCount > 0) onClearClick() else showEmptyHelpDialog = true
                 },
-                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ক্লিয়ার করুন"
+                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ক্লিয়ার শুরু করুন"
             )
         }
 
@@ -206,19 +217,22 @@ fun RepostClearTabScreen(
             }
         }
 
-        // Utility Row
+        // Utility Row: Paste + Import JSON/TXT + Add + Open TikTok
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = onScanClick,
+                    onClick = {
+                        val pasted = clipboard.getText()?.text.orEmpty()
+                        if (pasted.isNotBlank()) onImportRaw(pasted) else showAddDialog = true
+                    },
                     shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, AuroraViolet.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, PearlPinkGlint.copy(alpha = 0.55f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = PearlPinkGlint),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("স্ক্যান করুন", maxLines = 1)
+                    Text("পেস্ট", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { importer.launch(arrayOf("application/json", "text/plain", "*/*")) },
@@ -227,7 +241,7 @@ fun RepostClearTabScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.UploadFile, contentDescription = "Import file", modifier = Modifier.size(18.dp))
                 }
                 OutlinedButton(
                     onClick = { showAddDialog = true },
@@ -236,7 +250,16 @@ fun RepostClearTabScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = "Add manually", modifier = Modifier.size(18.dp))
+                }
+                OutlinedButton(
+                    onClick = onOpenExternalTikTok,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NavyOutline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GlowingSkyCyan),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open TikTok", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -245,7 +268,7 @@ fun RepostClearTabScreen(
             item {
                 MidnightUnicornCard {
                     Text(
-                        text = "রিপোস্ট ভিডিও তালিকা এখনো স্ক্যান হয়নি। উপরে 'স্ক্যান করুন' চাপলে আপনার TikTok Profile খুলে রিপোস্ট ভিডিওগুলো আনতে পারবেন অথবা লিংক যোগ করতে পারবেন।",
+                        text = "TikTok অ্যাপ থেকে রিপোস্ট ভিডিওর লিংক কপি করে 'পেস্ট' চাপুন, অথবা TikTok-এর ডাউনলোড করা JSON/TXT ফাইল ইমপোর্ট করুন। এরপর 'ক্লিয়ার' চাপলেই সরাসরি আসল TikTok অ্যাপে খুলে রিমুভ করতে পারবেন।",
                         style = MaterialTheme.typography.bodySmall,
                         color = MistBlue,
                         textAlign = TextAlign.Center,
@@ -301,6 +324,30 @@ fun RepostClearTabScreen(
             }
         )
     }
+    if (showEmptyHelpDialog) {
+        EmptyQueueHelpDialog(
+            title = "রিপোস্ট তালিকা যোগ করুন",
+            accent = PearlPinkGlint,
+            onDismiss = { showEmptyHelpDialog = false },
+            onPaste = {
+                showEmptyHelpDialog = false
+                val pasted = clipboard.getText()?.text.orEmpty()
+                if (pasted.isNotBlank()) onImportRaw(pasted) else showAddDialog = true
+            },
+            onImportFile = {
+                showEmptyHelpDialog = false
+                importer.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            onAddManual = {
+                showEmptyHelpDialog = false
+                showAddDialog = true
+            },
+            onOpenTikTok = {
+                showEmptyHelpDialog = false
+                onOpenExternalTikTok()
+            }
+        )
+    }
 }
 
 @Composable
@@ -310,8 +357,10 @@ fun FollowClearTabScreen(
     counters: DailyCounters,
     following: List<FollowingItem>,
     queueState: QueueRunnerState,
-    onConnectClick: () -> Unit,
-    onScanClick: () -> Unit,
+    isConnecting: Boolean,
+    onConnectUsername: (String) -> Unit,
+    onOpenExternalTikTok: () -> Unit,
+    onSyncProfile: () -> Unit,
     onClearClick: () -> Unit,
     onPauseResume: () -> Unit,
     onCancelQueue: () -> Unit,
@@ -328,18 +377,23 @@ fun FollowClearTabScreen(
     if (!account.connected) {
         ConnectAccountPromptCard(
             title = "ফলো ক্লিয়ার",
-            subtitle = "প্রথমে আপনার TikTok অ্যাকাউন্ট কানেক্ট করুন। কানেক্ট করলে আপনার মোট ফলোয়িং সংখ্যা দেখাবে এবং এক ক্লিকে আনফলো করতে পারবেন।",
+            subtitle = "আপনার TikTok @username লিখুন — সাথে সাথেই আপনার প্রোফাইল ছবি ও মোট ফলো সংখ্যা কানেক্ট হয়ে যাবে।",
             icon = Icons.Rounded.PersonRemove,
             accent = GlowingSkyCyan,
+            isConnecting = isConnecting,
+            inputTag = "follow_username_input",
             buttonTag = "follow_connect_button",
-            onConnectClick = onConnectClick
+            onConnectUsername = onConnectUsername,
+            onOpenExternalTikTok = onOpenExternalTikTok
         )
         return
     }
 
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var showAddDialog by remember { mutableStateOf(false) }
     var showEditCountDialog by remember { mutableStateOf(false) }
+    var showEmptyHelpDialog by remember { mutableStateOf(false) }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val txt = try {
@@ -364,7 +418,7 @@ fun FollowClearTabScreen(
                 account = account,
                 title = "ফলো ক্লিয়ার",
                 accent = GlowingSkyCyan,
-                onSyncClick = onScanClick,
+                onSyncClick = onSyncProfile,
                 onEditClick = { showEditCountDialog = true }
             )
         }
@@ -383,9 +437,9 @@ fun FollowClearTabScreen(
                 icon = Icons.Rounded.PersonRemove,
                 clearButtonTag = "follow_clear_button",
                 onClearClick = {
-                    if (queuedCount > 0) onClearClick() else onScanClick()
+                    if (queuedCount > 0) onClearClick() else showEmptyHelpDialog = true
                 },
-                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ক্লিয়ার করুন"
+                clearLabel = if (queuedCount > 0) "ক্লিয়ার ($queuedCount)" else "ক্লিয়ার শুরু করুন"
             )
         }
 
@@ -411,19 +465,22 @@ fun FollowClearTabScreen(
             }
         }
 
-        // Utility Row
+        // Utility Row: Paste + Import + Add + Open TikTok
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = onScanClick,
+                    onClick = {
+                        val pasted = clipboard.getText()?.text.orEmpty()
+                        if (pasted.isNotBlank()) onImportRaw(pasted) else showAddDialog = true
+                    },
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, GlowingSkyCyan.copy(alpha = 0.55f)),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = GlowingSkyCyan),
                     modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("স্ক্যান করুন", maxLines = 1)
+                    Text("পেস্ট", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = { importer.launch(arrayOf("application/json", "text/plain", "*/*")) },
@@ -432,7 +489,7 @@ fun FollowClearTabScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.UploadFile, contentDescription = "Import file", modifier = Modifier.size(18.dp))
                 }
                 OutlinedButton(
                     onClick = { showAddDialog = true },
@@ -441,7 +498,16 @@ fun FollowClearTabScreen(
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Add, contentDescription = "Add manually", modifier = Modifier.size(18.dp))
+                }
+                OutlinedButton(
+                    onClick = onOpenExternalTikTok,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NavyOutline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ElectricSapphire),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open TikTok", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -450,7 +516,7 @@ fun FollowClearTabScreen(
             item {
                 MidnightUnicornCard {
                     Text(
-                        text = "ফলোয়িং তালিকা এখনো স্ক্যান হয়নি। উপরে 'স্ক্যান করুন' চাপলে আপনার TikTok Profile খুলে ফলোয়িং লিস্ট আনতে পারবেন অথবা @username যোগ করতে পারবেন।",
+                        text = "TikTok-এর ডাউনলোড করা Following JSON/TXT ফাইল ইমপোর্ট করুন, অথবা @username কপি করে 'পেস্ট' চাপুন। এরপর 'ক্লিয়ার' চাপলেই সরাসরি আসল TikTok অ্যাপে প্রোফাইল খুলে আনফলো করতে পারবেন।",
                         style = MaterialTheme.typography.bodySmall,
                         color = MistBlue,
                         textAlign = TextAlign.Center,
@@ -506,6 +572,30 @@ fun FollowClearTabScreen(
             }
         )
     }
+    if (showEmptyHelpDialog) {
+        EmptyQueueHelpDialog(
+            title = "ফলোয়িং তালিকা যোগ করুন",
+            accent = GlowingSkyCyan,
+            onDismiss = { showEmptyHelpDialog = false },
+            onPaste = {
+                showEmptyHelpDialog = false
+                val pasted = clipboard.getText()?.text.orEmpty()
+                if (pasted.isNotBlank()) onImportRaw(pasted) else showAddDialog = true
+            },
+            onImportFile = {
+                showEmptyHelpDialog = false
+                importer.launch(arrayOf("application/json", "text/plain", "*/*"))
+            },
+            onAddManual = {
+                showEmptyHelpDialog = false
+                showAddDialog = true
+            },
+            onOpenTikTok = {
+                showEmptyHelpDialog = false
+                onOpenExternalTikTok()
+            }
+        )
+    }
 }
 
 @Composable
@@ -514,9 +604,14 @@ private fun ConnectAccountPromptCard(
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     accent: Color,
+    isConnecting: Boolean,
+    inputTag: String,
     buttonTag: String,
-    onConnectClick: () -> Unit
+    onConnectUsername: (String) -> Unit,
+    onOpenExternalTikTok: () -> Unit
 ) {
+    var handleInput by remember { mutableStateOf("") }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -525,32 +620,32 @@ private fun ConnectAccountPromptCard(
     ) {
         Surface(
             shape = RoundedCornerShape(28.dp),
-            color = DeepAbyssNavy.copy(alpha = 0.92f),
+            color = DeepAbyssNavy.copy(alpha = 0.96f),
             border = BorderStroke(1.2.dp, UnicornBrushes.iridescentBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 32.dp),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(76.dp)
+                        .size(72.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.radialGradient(
-                                listOf(accent.copy(alpha = 0.30f), ObsidianBlack)
+                                listOf(accent.copy(alpha = 0.28f), ObsidianBlack)
                             )
                         )
-                        .border(1.5.dp, accent.copy(alpha = 0.6f), CircleShape),
+                        .border(1.5.dp, accent.copy(alpha = 0.65f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = title,
                         tint = accent,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     )
                 }
                 Text(
@@ -567,21 +662,176 @@ private fun ConnectAccountPromptCard(
                 )
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MistBlue,
                     textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = handleInput,
+                    onValueChange = { handleInput = it },
+                    label = { Text("TikTok @username") },
+                    placeholder = { Text("@yourname") },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.AlternateEmail, contentDescription = null, tint = accent)
+                    },
+                    singleLine = true,
+                    enabled = !isConnecting,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = NavyOutline,
+                        focusedTextColor = FrostWhite,
+                        unfocusedTextColor = FrostWhite,
+                        focusedLabelColor = accent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(inputTag)
+                )
                 IridescentActionButton(
-                    text = "কানেক্ট করুন",
-                    icon = Icons.Rounded.Link,
-                    onClick = onConnectClick,
+                    text = if (isConnecting) "কানেক্ট হচ্ছে..." else "কানেক্ট করুন",
+                    icon = if (isConnecting) null else Icons.Rounded.Link,
+                    enabled = !isConnecting && handleInput.trim().removePrefix("@").isNotBlank(),
+                    onClick = { onConnectUsername(handleInput) },
                     modifier = Modifier.fillMaxWidth(),
                     testTag = buttonTag
                 )
+                if (isConnecting) {
+                    CircularProgressIndicator(
+                        color = accent,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                TextButton(onClick = onOpenExternalTikTok) {
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = MistBlue, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("TikTok অ্যাপ খুলুন", color = MistBlue)
+                }
             }
         }
     }
+}
+
+@Composable
+fun ConnectTikTokDialog(
+    isConnecting: Boolean,
+    accent: Color = GlowingSkyCyan,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var value by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!isConnecting) onDismiss() },
+        containerColor = DeepAbyssNavy,
+        title = { Text("TikTok অ্যাকাউন্ট কানেক্ট করুন", color = FrostWhite, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "আপনার TikTok @username লিখুন — সাথে সাথেই প্রোফাইল ছবি, নাম ও মোট ফলো সংখ্যা সিংক হবে।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MistBlue
+                )
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    label = { Text("TikTok @username") },
+                    placeholder = { Text("@yourname") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = NavyOutline,
+                        focusedTextColor = FrostWhite,
+                        unfocusedTextColor = FrostWhite
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("settings_connect_input")
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !isConnecting && value.trim().removePrefix("@").isNotBlank(),
+                onClick = { onConfirm(value) }
+            ) {
+                Text(if (isConnecting) "হচ্ছে..." else "কানেক্ট করুন", color = accent, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("বাতিল", color = MistBlue) }
+        }
+    )
+}
+
+@Composable
+private fun EmptyQueueHelpDialog(
+    title: String,
+    accent: Color,
+    onDismiss: () -> Unit,
+    onPaste: () -> Unit,
+    onImportFile: () -> Unit,
+    onAddManual: () -> Unit,
+    onOpenTikTok: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DeepAbyssNavy,
+        title = { Text(title, color = FrostWhite, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "আগে ক্লিয়ার করার তালিকা যোগ করুন, তারপর এক এক করে আসল TikTok অ্যাপে খুলে ক্লিয়ার করতে পারবেন।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MistBlue
+                )
+                OutlinedButton(
+                    onClick = onPaste,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, accent),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accent),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("ক্লিপবোর্ড থেকে পেস্ট করুন")
+                }
+                OutlinedButton(
+                    onClick = onImportFile,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, NavyOutline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("JSON / TXT ফাইল ইমপোর্ট")
+                }
+                OutlinedButton(
+                    onClick = onAddManual,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, NavyOutline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = FrostWhite),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("ম্যানুয়ালি যোগ করুন")
+                }
+                OutlinedButton(
+                    onClick = onOpenTikTok,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, NavyOutline),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = GlowingSkyCyan),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("TikTok অ্যাপ খুলুন")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("বন্ধ", color = MistBlue) }
+        }
+    )
 }
 
 @Composable

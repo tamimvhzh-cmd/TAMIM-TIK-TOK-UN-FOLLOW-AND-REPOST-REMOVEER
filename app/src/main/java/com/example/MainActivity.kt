@@ -1,6 +1,8 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -40,7 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,13 +61,10 @@ import com.example.data.FollowingStatus
 import com.example.data.LocalAppStore
 import com.example.data.RepostStatus
 import com.example.ui.AppStateViewModel
-import com.example.ui.WebViewMode
 import com.example.ui.components.BrandBackgroundBox
 import com.example.ui.screens.FollowClearTabScreen
 import com.example.ui.screens.RepostClearTabScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.TIKTOK_EMAIL_LOGIN_URL
-import com.example.ui.screens.TikTokFullScreenBrowser
 import com.example.ui.screens.clearTikTokWebViewCookies
 import com.example.ui.theme.DeepAbyssNavy
 import com.example.ui.theme.ElectricSapphire
@@ -77,8 +75,7 @@ import com.example.ui.theme.MistBlue
 import com.example.ui.theme.RoyalSlateBlue
 import com.example.ui.theme.UniCleanTheme
 
-private const val TIKTOK_LOGIN_URL = TIKTOK_EMAIL_LOGIN_URL
-private const val TIKTOK_PROFILE_URL = "https://www.tiktok.com/profile"
+private const val TIKTOK_HOME_URL = "https://www.tiktok.com/"
 
 private enum class BottomTab(
     val route: String,
@@ -126,12 +123,9 @@ private fun TamimAppRoot() {
     val repostQueue by vm.repostQueue.collectAsStateWithLifecycle()
     val toastMessage by vm.toastMessage.collectAsStateWithLifecycle()
     val adminUnlocked by vm.adminUnlocked.collectAsStateWithLifecycle()
+    val isConnecting by vm.isConnecting.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(BottomTab.REPOST) }
-    var webViewOpen by remember { mutableStateOf(false) }
-    var webViewUrl by remember { mutableStateOf(TIKTOK_LOGIN_URL) }
-    var webViewMode by remember { mutableStateOf(WebViewMode.CONNECT_REPOST) }
-
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(Unit) {
@@ -144,36 +138,30 @@ private fun TamimAppRoot() {
         vm.clearToast()
     }
 
-    fun openBrowser(url: String, mode: WebViewMode) {
-        webViewUrl = url
-        webViewMode = mode
-        webViewOpen = true
+    /**
+     * Opens the real TikTok app (or Chrome if not installed) so the user is already
+     * logged in and never hits a blank white in-app WebView login screen.
+     */
+    fun openInTikTokOrBrowser(url: String) {
+        val safeUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else TIKTOK_HOME_URL
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            vm.showToast("TikTok অ্যাপ বা ব্রাউজার খোলা যায়নি।")
+        }
     }
 
-    // Full-screen TikTok browser overlay (hides bottom navigation bar completely)
-    if (webViewOpen) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-        ) {
-            key(webViewUrl, webViewMode) {
-                TikTokFullScreenBrowser(
-                    initialUrl = webViewUrl,
-                    mode = webViewMode,
-                    onClose = { webViewOpen = false },
-                    onExtracted = { extracted, returnToApp ->
-                        if (webViewMode != WebViewMode.OPEN_TARGET) {
-                            vm.applyExtractedProfile(extracted, webViewMode)
-                        }
-                        if (returnToApp) {
-                            webViewOpen = false
-                        }
-                    }
-                )
-            }
+    fun openOwnProfileInTikTok() {
+        val handle = account.username.trim().removePrefix("@")
+        val target = if (handle.isNotBlank() && handle != "tiktok_user") {
+            "https://www.tiktok.com/@$handle"
+        } else {
+            TIKTOK_HOME_URL
         }
-        return
+        openInTikTokOrBrowser(target)
     }
 
     BackHandler(enabled = currentTab != BottomTab.REPOST) {
@@ -310,24 +298,18 @@ private fun TamimAppRoot() {
                                     counters = counters,
                                     reposts = reposts,
                                     queueState = repostQueue,
-                                    onConnectClick = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_REPOST) },
-                                    onScanClick = {
-                                        val handle = account.username.trim().removePrefix("@")
-                                        val target = if (handle.isNotBlank() && handle != "tiktok_user") {
-                                            "https://www.tiktok.com/@$handle"
-                                        } else TIKTOK_PROFILE_URL
-                                        openBrowser(target, WebViewMode.CONNECT_REPOST)
-                                    },
+                                    isConnecting = isConnecting,
+                                    onConnectUsername = { vm.connectByUsername(it) },
+                                    onOpenExternalTikTok = { openOwnProfileInTikTok() },
+                                    onSyncProfile = { vm.syncConnectedProfile() },
                                     onClearClick = { vm.startRepostQueue() },
                                     onPauseResume = { vm.pauseResumeRepostQueue() },
                                     onCancelQueue = { vm.cancelRepostQueue() },
                                     onMarkRemoved = { vm.confirmRepostOutcome(RepostStatus.REMOVED) },
                                     onSkip = { vm.confirmRepostOutcome(RepostStatus.SKIPPED) },
                                     onOpenVideo = { item ->
-                                        val target = item.videoUrl.trim().let {
-                                            if (it.startsWith("http://") || it.startsWith("https://")) it else TIKTOK_PROFILE_URL
-                                        }
-                                        openBrowser(target, WebViewMode.OPEN_TARGET)
+                                        val target = item.videoUrl.trim().ifBlank { TIKTOK_HOME_URL }
+                                        openInTikTokOrBrowser(target)
                                     },
                                     onToggleWhitelist = { vm.toggleRepostWhitelist(it) },
                                     onRequeue = { vm.requeueRepost(it) },
@@ -345,14 +327,10 @@ private fun TamimAppRoot() {
                                     counters = counters,
                                     following = following,
                                     queueState = followQueue,
-                                    onConnectClick = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_FOLLOW) },
-                                    onScanClick = {
-                                        val handle = account.username.trim().removePrefix("@")
-                                        val target = if (handle.isNotBlank() && handle != "tiktok_user") {
-                                            "https://www.tiktok.com/@$handle"
-                                        } else TIKTOK_PROFILE_URL
-                                        openBrowser(target, WebViewMode.CONNECT_FOLLOW)
-                                    },
+                                    isConnecting = isConnecting,
+                                    onConnectUsername = { vm.connectByUsername(it) },
+                                    onOpenExternalTikTok = { openOwnProfileInTikTok() },
+                                    onSyncProfile = { vm.syncConnectedProfile() },
                                     onClearClick = { vm.startFollowQueue() },
                                     onPauseResume = { vm.pauseResumeFollowQueue() },
                                     onCancelQueue = { vm.cancelFollowQueue() },
@@ -363,9 +341,9 @@ private fun TamimAppRoot() {
                                         val target = if (cleanHandle.isNotBlank()) {
                                             "https://www.tiktok.com/@$cleanHandle"
                                         } else {
-                                            TIKTOK_PROFILE_URL
+                                            TIKTOK_HOME_URL
                                         }
-                                        openBrowser(target, WebViewMode.OPEN_TARGET)
+                                        openInTikTokOrBrowser(target)
                                     },
                                     onToggleWhitelist = { vm.toggleFollowWhitelist(it) },
                                     onRequeue = { vm.requeueFollow(it) },
@@ -383,7 +361,8 @@ private fun TamimAppRoot() {
                                     counters = counters,
                                     logs = logs,
                                     adminUnlocked = adminUnlocked,
-                                    onConnectTikTok = { openBrowser(TIKTOK_LOGIN_URL, WebViewMode.CONNECT_FOLLOW) },
+                                    isConnecting = isConnecting,
+                                    onConnectUsername = { vm.connectByUsername(it) },
                                     onLogoutTikTok = {
                                         clearTikTokWebViewCookies()
                                         vm.logoutTikTok()
