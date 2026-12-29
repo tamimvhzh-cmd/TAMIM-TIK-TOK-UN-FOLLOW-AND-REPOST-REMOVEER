@@ -259,10 +259,10 @@ fun SettingsScreen(
                     PolicyLine("ফলো (${config.activeMode.labelBn})", "${counters.effectiveFollowToday} / ${config.activeFollowDailyLimit}", GlowingSkyCyan)
                     PolicyLine("রিপোস্ট দৈনিক লিমিট", "${counters.effectiveRepostToday} / ${config.repostDailyLimit}", PearlPinkGlint)
                     val speedDisplay = if (config.autoActionDelayMs < 1000) {
-                        val perSec = (1000f / config.autoActionDelayMs.coerceAtLeast(120)).toInt().coerceAtLeast(1)
+                        val perSec = (1000f / config.autoActionDelayMs.coerceAtLeast(10)).roundToInt().coerceIn(1, 100)
                         "~$perSec/সেকেন্ড (${config.autoActionDelayMs}ms)"
                     } else {
-                        val perMin = (60000f / config.autoActionDelayMs).toInt().coerceAtLeast(1)
+                        val perMin = (60000f / config.autoActionDelayMs).roundToInt().coerceAtLeast(1)
                         "~$perMin/মিনিট (${"%.1f".format(config.autoActionDelayMs / 1000f)}s)"
                     }
                     PolicyLine("অটো-ক্লিয়ার স্পিড", speedDisplay, AuroraViolet)
@@ -447,16 +447,25 @@ private fun LocalAdminPanelView(
 ) {
     BackHandler(onBack = onBack)
 
-    var normalLimit by remember(config.normalDailyLimit) { mutableFloatStateOf(config.normalDailyLimit.toFloat()) }
-    var ramadanLimit by remember(config.ramadanDailyLimit) { mutableFloatStateOf(config.ramadanDailyLimit.toFloat()) }
+    var normalLimitText by remember(config.normalDailyLimit) { mutableStateOf(config.normalDailyLimit.toString()) }
+    var ramadanLimitText by remember(config.ramadanDailyLimit) { mutableStateOf(config.ramadanDailyLimit.toString()) }
     var ramadanOn by remember(config.ramadanModeEnabled) { mutableStateOf(config.ramadanModeEnabled) }
-    var repostLimit by remember(config.repostDailyLimit) { mutableFloatStateOf(config.repostDailyLimit.toFloat()) }
-    var maxPerHour by remember(config.maxPerHour) { mutableFloatStateOf(config.maxPerHour.toFloat()) }
-    var delaySec by remember(config.actionDelaySeconds) { mutableFloatStateOf(config.actionDelaySeconds.toFloat()) }
-    var autoDelaySec by remember(config.autoActionDelayMs) { mutableFloatStateOf(config.autoActionDelayMs / 1000f) }
+    var repostLimitText by remember(config.repostDailyLimit) { mutableStateOf(config.repostDailyLimit.toString()) }
+    var maxPerHourText by remember(config.maxPerHour) { mutableStateOf(config.maxPerHour.toString()) }
+    var delaySecText by remember(config.actionDelaySeconds) { mutableStateOf(config.actionDelaySeconds.toString()) }
+    var autoDelayMsText by remember(config.autoActionDelayMs) { mutableStateOf(config.autoActionDelayMs.toString()) }
+    val initialCps = (1000f / config.autoActionDelayMs.coerceAtLeast(10)).roundToInt().coerceIn(1, 100)
+    var clicksPerSecText by remember(config.autoActionDelayMs) { mutableStateOf(initialCps.toString()) }
     var queueEnabled by remember(config.queueEnabled) { mutableStateOf(config.queueEnabled) }
     var notice by remember(config.noticeBn) { mutableStateOf(config.noticeBn) }
     var newPin by remember { mutableStateOf("") }
+
+    val parsedNormal = normalLimitText.toIntOrNull()?.coerceIn(1, 100000) ?: config.normalDailyLimit
+    val parsedRamadan = ramadanLimitText.toIntOrNull()?.coerceIn(1, 100000) ?: config.ramadanDailyLimit
+    val parsedRepost = repostLimitText.toIntOrNull()?.coerceIn(1, 100000) ?: config.repostDailyLimit
+    val parsedHourly = maxPerHourText.toIntOrNull()?.coerceIn(1, 100000) ?: config.maxPerHour
+    val parsedDelaySec = delaySecText.toIntOrNull()?.coerceIn(1, 300) ?: config.actionDelaySeconds
+    val parsedAutoMs = autoDelayMsText.toIntOrNull()?.coerceIn(10, 60000) ?: config.autoActionDelayMs
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -486,7 +495,7 @@ private fun LocalAdminPanelView(
                         Icon(Icons.Rounded.Brightness3, contentDescription = null, tint = RamadanGold)
                         Column {
                             Text("রমজান / রোজার দিন মোড", style = MaterialTheme.typography.titleMedium, color = if (ramadanOn) RamadanGold else FrostWhite)
-                            Text(if (ramadanOn) "সক্রিয় (${ramadanLimit.roundToInt()}/দিন)" else "বন্ধ (সাধারণ ${normalLimit.roundToInt()}/দিন)", style = MaterialTheme.typography.bodySmall, color = MistBlue)
+                            Text(if (ramadanOn) "সক্রিয় ($parsedRamadan/দিন)" else "বন্ধ (সাধারণ $parsedNormal/দিন)", style = MaterialTheme.typography.bodySmall, color = MistBlue)
                         }
                     }
                     Switch(
@@ -500,21 +509,111 @@ private fun LocalAdminPanelView(
 
         item {
             MidnightUnicornCard {
-                Text("লিমিট কন্ট্রোল", style = MaterialTheme.typography.titleMedium, color = FrostWhite, fontWeight = FontWeight.Bold)
+                Text("কিবোর্ড দিয়ে স্পিড ও লিমিট কন্ট্রোল", style = MaterialTheme.typography.titleMedium, color = FrostWhite, fontWeight = FontWeight.Bold)
+                Text("যেকোনো ঘরে সরাসরি সংখ্যা টাইপ করুন — ১ থেকে ১০০/সেকেন্ড বা ইচ্ছামতো লিমিট।", style = MaterialTheme.typography.labelSmall, color = MistBlue)
                 Spacer(Modifier.height(10.dp))
-                LimitSlider("সাধারণ দিনের ফলো লিমিট", "${normalLimit.roundToInt()} / দিন", normalLimit, 50f..5000f, GlowingSkyCyan) { normalLimit = it }
-                LimitSlider("রোজার দিনের ফলো লিমিট", "${ramadanLimit.roundToInt()} / দিন", ramadanLimit, 1f..1000f, RamadanGold) { ramadanLimit = it }
-                LimitSlider("রিপোস্ট দৈনিক লিমিট", "${repostLimit.roundToInt()} / দিন", repostLimit, 10f..5000f, PearlPinkGlint) { repostLimit = it }
-                LimitSlider("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "${maxPerHour.roundToInt()} / ঘণ্টা", maxPerHour, 10f..10000f, CosmicPeriwinkle) { maxPerHour = it }
-                val autoRateLabel = if (autoDelaySec < 1f) {
-                    val perSec = (1f / autoDelaySec.coerceAtLeast(0.12f)).roundToInt().coerceAtLeast(1)
-                    "${(autoDelaySec * 1000f).roundToInt()}ms (~$perSec/সেকেন্ড)"
+
+                // Dual Keyboard Speed Control: Clicks/sec (1–100) <-> exact ms (10–60000)
+                val speedRateBadge = if (parsedAutoMs < 1000) {
+                    val cps = (1000f / parsedAutoMs.coerceAtLeast(10)).roundToInt().coerceIn(1, 100)
+                    "~$cps / সেকেন্ড (${parsedAutoMs}ms)"
                 } else {
-                    val perMin = (60f / autoDelaySec).roundToInt().coerceAtLeast(1)
-                    "${"%.1f".format(autoDelaySec)}s (~$perMin/মি.)"
+                    val perMin = (60000f / parsedAutoMs).roundToInt().coerceAtLeast(1)
+                    "~$perMin / মিনিট (${parsedAutoMs}ms)"
                 }
-                LimitSlider("অটো-ক্লিয়ার বিরতি (গতি)", autoRateLabel, autoDelaySec, 0.15f..10f, SafeEmerald) { autoDelaySec = it }
-                LimitSlider("ম্যানুয়াল কিউ ডিলে", "${delaySec.roundToInt()}s", delaySec, 2f..60f, AuroraViolet) { delaySec = it }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("অটো আনফলো স্পিড", style = MaterialTheme.typography.titleSmall, color = SafeEmerald, fontWeight = FontWeight.Bold)
+                    Text(speedRateBadge, style = MaterialTheme.typography.labelSmall, color = SafeEmerald, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KeyboardNumberField(
+                        label = "সেকেন্ডে কয়টা (1-100)",
+                        value = clicksPerSecText,
+                        accent = SafeEmerald,
+                        testTag = "admin_clicks_per_sec_input",
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }.take(3)
+                            clicksPerSecText = clean
+                            val cps = clean.toIntOrNull()
+                            if (cps != null && cps >= 1) {
+                                val clamped = cps.coerceIn(1, 100)
+                                val ms = (1000f / clamped).roundToInt().coerceIn(10, 60000)
+                                autoDelayMsText = ms.toString()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    KeyboardNumberField(
+                        label = "বিরতি ms (10-60000)",
+                        value = autoDelayMsText,
+                        accent = GlowingSkyCyan,
+                        testTag = "admin_auto_delay_ms_input",
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }.take(5)
+                            autoDelayMsText = clean
+                            val ms = clean.toIntOrNull()
+                            if (ms != null && ms >= 10) {
+                                val cps = (1000f / ms).roundToInt().coerceIn(1, 100)
+                                clicksPerSecText = cps.toString()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 6, 20, 50, 100).forEach { preset ->
+                        val active = parsedAutoMs in ((1000f / preset).roundToInt() - 4)..((1000f / preset).roundToInt() + 4)
+                        OutlinedButton(
+                            onClick = {
+                                clicksPerSecText = preset.toString()
+                                autoDelayMsText = (1000f / preset).roundToInt().coerceIn(10, 60000).toString()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            border = BorderStroke(1.dp, if (active) SafeEmerald else NavyOutline),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (active) SafeEmerald.copy(alpha = 0.16f) else Color.Transparent,
+                                contentColor = if (active) SafeEmerald else MistBlue
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("admin_speed_preset_$preset")
+                        ) {
+                            Text("$preset/s", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Slider(
+                    value = parsedAutoMs.coerceIn(10, 2000).toFloat(),
+                    onValueChange = { f ->
+                        val ms = f.roundToInt().coerceIn(10, 2000)
+                        autoDelayMsText = ms.toString()
+                        clicksPerSecText = (1000f / ms).roundToInt().coerceIn(1, 100).toString()
+                    },
+                    valueRange = 10f..2000f,
+                    colors = SliderDefaults.colors(thumbColor = SafeEmerald, activeTrackColor = SafeEmerald, inactiveTrackColor = NavyOutline)
+                )
+
+                Spacer(Modifier.height(10.dp))
+                KeyboardLimitRow("সাধারণ দিনের ফলো লিমিট", "$parsedNormal / দিন", normalLimitText, GlowingSkyCyan, "admin_normal_limit_input") {
+                    normalLimitText = it.filter { c -> c.isDigit() }.take(6)
+                }
+                KeyboardLimitRow("রোজার দিনের ফলো লিমিট", "$parsedRamadan / দিন", ramadanLimitText, RamadanGold, "admin_ramadan_limit_input") {
+                    ramadanLimitText = it.filter { c -> c.isDigit() }.take(6)
+                }
+                KeyboardLimitRow("রিপোস্ট দৈনিক লিমিট", "$parsedRepost / দিন", repostLimitText, PearlPinkGlint, "admin_repost_limit_input") {
+                    repostLimitText = it.filter { c -> c.isDigit() }.take(6)
+                }
+                KeyboardLimitRow("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "$parsedHourly / ঘণ্টা", maxPerHourText, CosmicPeriwinkle, "admin_hourly_limit_input") {
+                    maxPerHourText = it.filter { c -> c.isDigit() }.take(6)
+                }
+                KeyboardLimitRow("ম্যানুয়াল কিউ ডিলে (সেকেন্ড)", "${parsedDelaySec}s", delaySecText, AuroraViolet, "admin_manual_delay_input") {
+                    delaySecText = it.filter { c -> c.isDigit() }.take(3)
+                }
             }
         }
 
@@ -566,13 +665,13 @@ private fun LocalAdminPanelView(
                 onClick = {
                     onSaveConfig(
                         LocalAdminConfig(
-                            normalDailyLimit = normalLimit.roundToInt(),
-                            ramadanDailyLimit = ramadanLimit.roundToInt(),
+                            normalDailyLimit = parsedNormal,
+                            ramadanDailyLimit = parsedRamadan,
                             ramadanModeEnabled = ramadanOn,
-                            repostDailyLimit = repostLimit.roundToInt(),
-                            maxPerHour = maxPerHour.roundToInt(),
-                            actionDelaySeconds = delaySec.roundToInt(),
-                            autoActionDelayMs = (autoDelaySec * 1000f).roundToInt().coerceIn(120, 60000),
+                            repostDailyLimit = parsedRepost,
+                            maxPerHour = parsedHourly,
+                            actionDelaySeconds = parsedDelaySec,
+                            autoActionDelayMs = parsedAutoMs,
                             queueEnabled = queueEnabled,
                             noticeBn = notice.trim()
                         )
@@ -617,24 +716,59 @@ private fun LocalAdminPanelView(
 }
 
 @Composable
-private fun LimitSlider(
+private fun KeyboardNumberField(
     label: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
+    value: String,
     accent: Color,
-    onChange: (Float) -> Unit
+    testTag: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Column {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        singleLine = true,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = accent,
+            unfocusedBorderColor = NavyOutline,
+            focusedLabelColor = accent,
+            focusedTextColor = FrostWhite,
+            unfocusedTextColor = FrostWhite
+        ),
+        modifier = modifier.testTag(testTag)
+    )
+}
+
+@Composable
+private fun KeyboardLimitRow(
+    label: String,
+    valueBadge: String,
+    valueText: String,
+    accent: Color,
+    testTag: String,
+    onChange: (String) -> Unit
+) {
+    Column(modifier = Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = MistBlue)
-            Text(valueText, style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
+            Text(valueBadge, style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
         }
-        Slider(
-            value = value,
+        OutlinedTextField(
+            value = valueText,
             onValueChange = onChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent, inactiveTrackColor = NavyOutline)
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = accent,
+                unfocusedBorderColor = NavyOutline,
+                focusedTextColor = FrostWhite,
+                unfocusedTextColor = FrostWhite
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
         )
     }
 }

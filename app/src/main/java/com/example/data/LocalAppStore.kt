@@ -117,13 +117,13 @@ class LocalAppStore(context: Context) {
     }
 
     fun loadConfig(): LocalAdminConfig = LocalAdminConfig(
-        normalDailyLimit = prefs.getInt(KEY_CFG_NORMAL, 5000).coerceIn(1, 10000),
-        ramadanDailyLimit = prefs.getInt(KEY_CFG_RAMADAN, 20).coerceIn(1, 5000),
+        normalDailyLimit = prefs.getInt(KEY_CFG_NORMAL, 5000).coerceIn(1, 100000),
+        ramadanDailyLimit = prefs.getInt(KEY_CFG_RAMADAN, 20).coerceIn(1, 100000),
         ramadanModeEnabled = prefs.getBoolean(KEY_CFG_RAMADAN_ON, false),
-        repostDailyLimit = prefs.getInt(KEY_CFG_REPOST, 500).coerceIn(1, 10000),
-        maxPerHour = prefs.getInt(KEY_CFG_HOURLY, 5000).coerceIn(1, 10000),
-        actionDelaySeconds = prefs.getInt(KEY_CFG_DELAY, 10).coerceIn(2, 120),
-        autoActionDelayMs = prefs.getInt(KEY_CFG_AUTO_DELAY_MS, 165).coerceIn(120, 60000),
+        repostDailyLimit = prefs.getInt(KEY_CFG_REPOST, 500).coerceIn(1, 100000),
+        maxPerHour = prefs.getInt(KEY_CFG_HOURLY, 5000).coerceIn(1, 100000),
+        actionDelaySeconds = prefs.getInt(KEY_CFG_DELAY, 10).coerceIn(1, 300),
+        autoActionDelayMs = prefs.getInt(KEY_CFG_AUTO_DELAY_MS, 165).coerceIn(10, 60000),
         queueEnabled = prefs.getBoolean(KEY_CFG_QUEUE_ON, true),
         noticeBn = prefs.getString(
             KEY_CFG_NOTICE,
@@ -133,13 +133,13 @@ class LocalAppStore(context: Context) {
 
     fun saveConfig(config: LocalAdminConfig) {
         prefs.edit()
-            .putInt(KEY_CFG_NORMAL, config.normalDailyLimit.coerceIn(1, 10000))
-            .putInt(KEY_CFG_RAMADAN, config.ramadanDailyLimit.coerceIn(1, 5000))
+            .putInt(KEY_CFG_NORMAL, config.normalDailyLimit.coerceIn(1, 100000))
+            .putInt(KEY_CFG_RAMADAN, config.ramadanDailyLimit.coerceIn(1, 100000))
             .putBoolean(KEY_CFG_RAMADAN_ON, config.ramadanModeEnabled)
-            .putInt(KEY_CFG_REPOST, config.repostDailyLimit.coerceIn(1, 10000))
-            .putInt(KEY_CFG_HOURLY, config.maxPerHour.coerceIn(1, 10000))
-            .putInt(KEY_CFG_DELAY, config.actionDelaySeconds.coerceIn(2, 120))
-            .putInt(KEY_CFG_AUTO_DELAY_MS, config.autoActionDelayMs.coerceIn(120, 60000))
+            .putInt(KEY_CFG_REPOST, config.repostDailyLimit.coerceIn(1, 100000))
+            .putInt(KEY_CFG_HOURLY, config.maxPerHour.coerceIn(1, 100000))
+            .putInt(KEY_CFG_DELAY, config.actionDelaySeconds.coerceIn(1, 300))
+            .putInt(KEY_CFG_AUTO_DELAY_MS, config.autoActionDelayMs.coerceIn(10, 60000))
             .putBoolean(KEY_CFG_QUEUE_ON, config.queueEnabled)
             .putString(KEY_CFG_NOTICE, config.noticeBn.take(300))
             .putInt(KEY_CFG_VERSION, CURRENT_CFG_VERSION)

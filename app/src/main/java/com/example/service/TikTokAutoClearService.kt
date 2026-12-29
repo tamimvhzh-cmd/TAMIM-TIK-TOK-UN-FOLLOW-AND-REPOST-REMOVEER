@@ -226,7 +226,7 @@ class TikTokAutoClearService : AccessibilityService() {
         isPaused = false
         clickedRowKeys.clear()
         cachedWhitelist = loadWhitelistedHandles()
-        cachedDelayMs = cfg.autoActionDelayMs.coerceIn(120, 60000).toLong()
+        cachedDelayMs = cfg.autoActionDelayMs.coerceIn(10, 60000).toLong()
         updateOverlayAppearance()
         updatePillStatus(if (activeMode == AutoClearMode.FOLLOW) "টার্বো আনফলো চলছে..." else "রিপোস্ট ক্লিয়ার চলছে...")
 
@@ -328,6 +328,7 @@ class TikTokAutoClearService : AccessibilityService() {
 
             if (batch.isNotEmpty()) {
                 emptyScrolls = 0
+                var clicksSinceCheck = 0
                 for (candidate in batch) {
                     if (!serviceScope.isActive || !isRunning || isPaused) break
                     if (!checkLimitsOrStop(AutoClearMode.FOLLOW)) return
@@ -343,28 +344,33 @@ class TikTokAutoClearService : AccessibilityService() {
                     clickedRowKeys.add(candidate.rowKey)
                     val tapped = clickFollowButtonOnly(candidate.node, screenW)
                     if (tapped) {
+                        clicksSinceCheck++
                         if (candidate.needsConfirmDialog) {
                             // "Friends" button opens a confirmation modal in TikTok
-                            delay(120L)
+                            delay(if (cachedDelayMs <= 40L) 60L else 120L)
                             tryClickConfirmUnfollow()
                         }
                         recordSuccessFast(AutoClearMode.FOLLOW, candidate.rowLabel.ifBlank { "TikTok account" })
                         delay(computeFollowDelayMs())
 
-                        // Verify we didn't accidentally enter a profile/video after the tap
-                        val postRoot = rootInActiveWindow
-                        if (postRoot != null) {
-                            val postCheck = analyzeFollowScreen(postRoot, screenW, screenH)
-                            if (postCheck.screenType == FollowScreenType.PROFILE_OR_VIDEO) {
-                                // Roll back the accidental click count so counters stay honest
-                                rollbackLastAccidentalClick()
-                                recoverToFollowingList(screenW, screenH)
-                                break
-                            } else if (postCheck.screenType == FollowScreenType.FOLLOWING_LIST &&
-                                (postCheck.liveFollowingCount == 0 || postCheck.listIsExplicitlyEmpty)
-                            ) {
-                                finishFollowClearAtZero()
-                                return
+                        // Check every click normally; at ultra-fast (>12/s) check every 3 clicks to keep speed crisp
+                        val checkEvery = if (cachedDelayMs < 80L) 3 else 1
+                        if (clicksSinceCheck >= checkEvery || candidate.needsConfirmDialog) {
+                            clicksSinceCheck = 0
+                            val postRoot = rootInActiveWindow
+                            if (postRoot != null) {
+                                val postCheck = analyzeFollowScreen(postRoot, screenW, screenH)
+                                if (postCheck.screenType == FollowScreenType.PROFILE_OR_VIDEO) {
+                                    // Roll back the accidental click count so counters stay honest
+                                    rollbackLastAccidentalClick()
+                                    recoverToFollowingList(screenW, screenH)
+                                    break
+                                } else if (postCheck.screenType == FollowScreenType.FOLLOWING_LIST &&
+                                    (postCheck.liveFollowingCount == 0 || postCheck.listIsExplicitlyEmpty)
+                                ) {
+                                    finishFollowClearAtZero()
+                                    return
+                                }
                             }
                         }
                     } else {
@@ -939,7 +945,8 @@ class TikTokAutoClearService : AccessibilityService() {
     private fun dispatchTapGesture(x: Float, y: Float): Boolean {
         return try {
             val path = Path().apply { moveTo(x, y) }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
+            val durationMs = if (cachedDelayMs < 60L) 20L else 45L
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
             dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         } catch (_: Exception) {
             false
@@ -1032,11 +1039,16 @@ class TikTokAutoClearService : AccessibilityService() {
         lastSuccessMode = mode
 
         val now = System.currentTimeMillis()
-        if (now - lastPillRefreshAt >= 150L) {
+        if (now - lastPillRefreshAt >= 100L) {
             lastPillRefreshAt = now
             countLabelView?.text = "$sessionCount"
         }
-        if (pendingPersistCount >= 6) {
+        val flushThreshold = when {
+            cachedDelayMs <= 40L -> 25
+            cachedDelayMs <= 180L -> 10
+            else -> 6
+        }
+        if (pendingPersistCount >= flushThreshold) {
             flushPendingStats()
         }
     }
@@ -1098,13 +1110,11 @@ class TikTokAutoClearService : AccessibilityService() {
     }
 
     private fun computeFollowDelayMs(): Long {
-        val base = cachedDelayMs.coerceIn(120L, 60000L)
-        return if (base <= 250L) {
-            val jitter = Random.nextLong(-15L, 20L)
-            (base + jitter).coerceAtLeast(110L)
-        } else {
-            val jitter = Random.nextLong(-60L, 80L)
-            (base + jitter).coerceAtLeast(180L)
+        val base = cachedDelayMs.coerceIn(10L, 60000L)
+        return when {
+            base <= 50L -> base
+            base <= 250L -> (base + Random.nextLong(-10L, 12L)).coerceAtLeast(10L)
+            else -> (base + Random.nextLong(-40L, 50L)).coerceAtLeast(180L)
         }
     }
 
@@ -1117,9 +1127,11 @@ class TikTokAutoClearService : AccessibilityService() {
     private fun cycleSpeedPreset() {
         val cfg = store.loadConfig()
         val nextMs = when {
-            cfg.autoActionDelayMs <= 220 -> 330   // ~3/sec (Fast)
-            cfg.autoActionDelayMs <= 500 -> 1000  // ~1/sec (Normal)
-            else -> 165                           // ~6/sec (Turbo)
+            cfg.autoActionDelayMs <= 20 -> 165    // ~6/sec
+            cfg.autoActionDelayMs <= 220 -> 330   // ~3/sec
+            cfg.autoActionDelayMs <= 500 -> 1000  // ~1/sec
+            cfg.autoActionDelayMs <= 1200 -> 10   // 100/sec (Max Turbo)
+            else -> 165                           // ~6/sec
         }
         cachedDelayMs = nextMs.toLong()
         store.saveConfig(cfg.copy(autoActionDelayMs = nextMs))
@@ -1128,7 +1140,7 @@ class TikTokAutoClearService : AccessibilityService() {
 
     private fun currentSpeedLabel(delayMs: Int): String {
         return if (delayMs < 1000) {
-            val perSec = (1000f / delayMs.coerceAtLeast(120)).toInt().coerceAtLeast(1)
+            val perSec = kotlin.math.round(1000f / delayMs.coerceAtLeast(10)).toInt().coerceIn(1, 100)
             "⚡ $perSec/s"
         } else {
             val perMin = (60000f / delayMs).toInt().coerceAtLeast(1)

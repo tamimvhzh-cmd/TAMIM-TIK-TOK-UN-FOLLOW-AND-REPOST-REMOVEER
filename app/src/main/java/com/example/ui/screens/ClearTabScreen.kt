@@ -1281,7 +1281,7 @@ private fun AutoClearAssistantCard(
 ) {
     val enabled = autoClearState.serviceEnabled
     val speedText = if (delayMs < 1000) {
-        val perSec = (1000f / delayMs.coerceAtLeast(120)).toInt().coerceAtLeast(1)
+        val perSec = kotlin.math.round(1000f / delayMs.coerceAtLeast(10)).toInt().coerceIn(1, 100)
         "~$perSec/সেকেন্ড"
     } else {
         val estPerMin = (60000f / delayMs).toInt().coerceAtLeast(1)
