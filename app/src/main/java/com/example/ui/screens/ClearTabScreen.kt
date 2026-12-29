@@ -100,6 +100,10 @@ import com.example.ui.theme.RamadanGold
 import com.example.ui.theme.RoyalSlateBlue
 import com.example.ui.theme.SafeEmerald
 import com.example.ui.theme.UnicornBrushes
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.SettingsAccessibility
+import com.example.service.AutoClearMode
+import com.example.service.AutoClearUiState
 import com.example.ui.theme.WarningCoral
 
 @Composable
@@ -109,8 +113,11 @@ fun RepostClearTabScreen(
     counters: DailyCounters,
     reposts: List<RepostItem>,
     queueState: RepostQueueState,
+    autoClearState: AutoClearUiState,
     isConnecting: Boolean,
     onConnectUsername: (String) -> Unit,
+    onRequestEnableAssistant: () -> Unit,
+    onStartAutoClear: () -> Unit,
     onOpenExternalTikTok: () -> Unit,
     onSyncProfile: () -> Unit,
     onClearClick: () -> Unit,
@@ -172,6 +179,18 @@ fun RepostClearTabScreen(
                 accent = PearlPinkGlint,
                 onSyncClick = onSyncProfile,
                 onEditClick = { showEditCountDialog = true }
+            )
+        }
+
+        // Real Auto-Clear Assistant Card (runs directly on the official TikTok app!)
+        item {
+            AutoClearAssistantCard(
+                mode = AutoClearMode.REPOST,
+                autoClearState = autoClearState,
+                delayMs = config.autoActionDelayMs,
+                accent = PearlPinkGlint,
+                onEnableClick = onRequestEnableAssistant,
+                onStartClick = onStartAutoClear
             )
         }
 
@@ -357,8 +376,11 @@ fun FollowClearTabScreen(
     counters: DailyCounters,
     following: List<FollowingItem>,
     queueState: QueueRunnerState,
+    autoClearState: AutoClearUiState,
     isConnecting: Boolean,
     onConnectUsername: (String) -> Unit,
+    onRequestEnableAssistant: () -> Unit,
+    onStartAutoClear: () -> Unit,
     onOpenExternalTikTok: () -> Unit,
     onSyncProfile: () -> Unit,
     onClearClick: () -> Unit,
@@ -420,6 +442,18 @@ fun FollowClearTabScreen(
                 accent = GlowingSkyCyan,
                 onSyncClick = onSyncProfile,
                 onEditClick = { showEditCountDialog = true }
+            )
+        }
+
+        // Real Auto-Clear Assistant Card (runs directly on the official TikTok app!)
+        item {
+            AutoClearAssistantCard(
+                mode = AutoClearMode.FOLLOW,
+                autoClearState = autoClearState,
+                delayMs = config.autoActionDelayMs,
+                accent = GlowingSkyCyan,
+                onEnableClick = onRequestEnableAssistant,
+                onStartClick = onStartAutoClear
             )
         }
 
@@ -1218,3 +1252,155 @@ private fun EditCountDialog(
         }
     )
 }
+
+@Composable
+private fun AutoClearAssistantCard(
+    mode: AutoClearMode,
+    autoClearState: AutoClearUiState,
+    delayMs: Int,
+    accent: Color,
+    onEnableClick: () -> Unit,
+    onStartClick: () -> Unit
+) {
+    val enabled = autoClearState.serviceEnabled
+    val speedText = "${"%.1f".format(delayMs / 1000f)}s গতি"
+    val guideText = if (mode == AutoClearMode.FOLLOW) {
+        "আসল TikTok অ্যাপে Following লিস্ট খুলে ফ্লোটিং Start বাটন চাপুন — এক এক করে অটোমেটিক আনফলো হবে।"
+    } else {
+        "আসল TikTok অ্যাপে Profile → Reposts → প্রথম ভিডিও খুলে ফ্লোটিং Start বাটন চাপুন — অটোমেটিক রিপোস্ট রিমুভ হবে।"
+    }
+
+    MidnightUnicornCard(highlighted = enabled) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (enabled) Icons.Rounded.Bolt else Icons.Rounded.SettingsAccessibility,
+                        contentDescription = null,
+                        tint = if (enabled) SafeEmerald else RamadanGold,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = if (mode == AutoClearMode.FOLLOW) "অটো ফলো ক্লিয়ার" else "অটো রিপোস্ট ক্লিয়ার",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = FrostWhite,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (enabled) SafeEmerald.copy(alpha = 0.16f) else RamadanGold.copy(alpha = 0.16f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (enabled) SafeEmerald.copy(alpha = 0.55f) else RamadanGold.copy(alpha = 0.55f)
+                    )
+                ) {
+                    Text(
+                        text = if (enabled) "চালু • $speedText" else "অনুমতি দরকার",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (enabled) SafeEmerald else RamadanGold,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = guideText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MistBlue
+            )
+
+            if (autoClearState.sessionRemoved > 0 && autoClearState.activeMode == mode) {
+                Text(
+                    text = "সর্বশেষ সেশন: ${autoClearState.sessionRemoved} টি সম্পন্ন • ${autoClearState.statusTextBn}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            IridescentActionButton(
+                text = if (enabled) {
+                    if (mode == AutoClearMode.FOLLOW) "TikTok খুলে অটো আনফলো চালু করুন" else "TikTok খুলে অটো রিপোস্ট ক্লিয়ার করুন"
+                } else {
+                    "অটো-ক্লিয়ার অ্যাসিস্ট্যান্ট চালু করুন"
+                },
+                icon = if (enabled) Icons.Rounded.Bolt else Icons.Rounded.SettingsAccessibility,
+                onClick = if (enabled) onStartClick else onEnableClick,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = if (mode == AutoClearMode.FOLLOW) "auto_follow_start_btn" else "auto_repost_start_btn"
+            )
+        }
+    }
+}
+
+@Composable
+fun AccessibilityDisclosureDialog(
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DeepAbyssNavy,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.SettingsAccessibility, contentDescription = null, tint = SafeEmerald)
+                Text("Accessibility অনুমতি", color = FrostWhite, fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "এই অ্যাপটি শুধুমাত্র আপনার নির্দেশে (ফ্লোটিং Start বাটন চাপলে) আসল TikTok অ্যাপে ইংরেজি Following / Requested এবং Share → Remove repost বাটনে ট্যাপ করতে Accessibility Service ব্যবহার করে।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FrostWhite
+                )
+                Text(
+                    text = "এটি কোনো পাসওয়ার্ড, মেসেজ বা ব্যক্তিগত তথ্য সংগ্রহ করে না এবং অন্য কোনো অ্যাপে কাজ করে না।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MistBlue
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = ObsidianBlack,
+                    border = BorderStroke(1.dp, RamadanGold.copy(alpha = 0.5f))
+                ) {
+                    Text(
+                        text = "Android 13+ ফোনে যদি 'Restricted setting' দেখায়: Settings → Apps → এই অ্যাপ → উপরে ⋮ (৩ ডট) → 'Allow restricted settings' চালু করে তারপর 'Tamim TT Auto Clear' অন করুন।",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RamadanGold,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.testTag("disclosure_open_settings_btn")
+            ) {
+                Text("সেটিংস খুলুন", color = SafeEmerald, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("বাতিল", color = MistBlue)
+            }
+        }
+    )
+}
+

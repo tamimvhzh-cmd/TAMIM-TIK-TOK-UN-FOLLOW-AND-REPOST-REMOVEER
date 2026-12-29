@@ -53,6 +53,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -60,8 +62,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.FollowingStatus
 import com.example.data.LocalAppStore
 import com.example.data.RepostStatus
+import com.example.service.AutoClearBridge
+import com.example.service.AutoClearMode
 import com.example.ui.AppStateViewModel
 import com.example.ui.components.BrandBackgroundBox
+import com.example.ui.screens.AccessibilityDisclosureDialog
 import com.example.ui.screens.FollowClearTabScreen
 import com.example.ui.screens.RepostClearTabScreen
 import com.example.ui.screens.SettingsScreen
@@ -124,12 +129,21 @@ private fun TamimAppRoot() {
     val toastMessage by vm.toastMessage.collectAsStateWithLifecycle()
     val adminUnlocked by vm.adminUnlocked.collectAsStateWithLifecycle()
     val isConnecting by vm.isConnecting.collectAsStateWithLifecycle()
+    val autoClearState by AutoClearBridge.state.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(BottomTab.REPOST) }
+    var showDisclosureDialog by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // Refresh counters, logs, and Accessibility status whenever returning from TikTok / Settings
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        vm.refreshAllFromStore()
+        AutoClearBridge.refreshServiceEnabled(context)
+    }
+
     LaunchedEffect(Unit) {
-        vm.refreshCountersIfNewDay()
+        vm.refreshAllFromStore()
+        AutoClearBridge.refreshServiceEnabled(context)
     }
 
     LaunchedEffect(toastMessage) {
@@ -138,10 +152,6 @@ private fun TamimAppRoot() {
         vm.clearToast()
     }
 
-    /**
-     * Opens the real TikTok app (or Chrome if not installed) so the user is already
-     * logged in and never hits a blank white in-app WebView login screen.
-     */
     fun openInTikTokOrBrowser(url: String) {
         val safeUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else TIKTOK_HOME_URL
         try {
@@ -162,6 +172,25 @@ private fun TamimAppRoot() {
             TIKTOK_HOME_URL
         }
         openInTikTokOrBrowser(target)
+    }
+
+    fun startAutoClear(mode: AutoClearMode) {
+        if (!AutoClearBridge.refreshServiceEnabled(context)) {
+            showDisclosureDialog = true
+            return
+        }
+        val launched = AutoClearBridge.launchWithOverlay(context, mode)
+        if (!launched) {
+            vm.showToast("আগে আপনার ফোনে TikTok অ্যাপ ইনস্টল করুন।")
+        } else {
+            vm.showToast(
+                if (mode == AutoClearMode.FOLLOW) {
+                    "TikTok Following লিস্টে গিয়ে ফ্লোটিং Start চাপুন।"
+                } else {
+                    "TikTok Reposts ভিডিও খুলে ফ্লোটিং Start চাপুন।"
+                }
+            )
+        }
     }
 
     BackHandler(enabled = currentTab != BottomTab.REPOST) {
@@ -298,8 +327,11 @@ private fun TamimAppRoot() {
                                     counters = counters,
                                     reposts = reposts,
                                     queueState = repostQueue,
+                                    autoClearState = autoClearState,
                                     isConnecting = isConnecting,
                                     onConnectUsername = { vm.connectByUsername(it) },
+                                    onRequestEnableAssistant = { showDisclosureDialog = true },
+                                    onStartAutoClear = { startAutoClear(AutoClearMode.REPOST) },
                                     onOpenExternalTikTok = { openOwnProfileInTikTok() },
                                     onSyncProfile = { vm.syncConnectedProfile() },
                                     onClearClick = { vm.startRepostQueue() },
@@ -327,8 +359,11 @@ private fun TamimAppRoot() {
                                     counters = counters,
                                     following = following,
                                     queueState = followQueue,
+                                    autoClearState = autoClearState,
                                     isConnecting = isConnecting,
                                     onConnectUsername = { vm.connectByUsername(it) },
+                                    onRequestEnableAssistant = { showDisclosureDialog = true },
+                                    onStartAutoClear = { startAutoClear(AutoClearMode.FOLLOW) },
                                     onOpenExternalTikTok = { openOwnProfileInTikTok() },
                                     onSyncProfile = { vm.syncConnectedProfile() },
                                     onClearClick = { vm.startFollowQueue() },
@@ -364,6 +399,7 @@ private fun TamimAppRoot() {
                                     isConnecting = isConnecting,
                                     onConnectUsername = { vm.connectByUsername(it) },
                                     onLogoutTikTok = {
+                                        AutoClearBridge.stopAndHideOverlay()
                                         clearTikTokWebViewCookies()
                                         vm.logoutTikTok()
                                     },
@@ -379,5 +415,15 @@ private fun TamimAppRoot() {
                 }
             }
         }
+    }
+
+    if (showDisclosureDialog) {
+        AccessibilityDisclosureDialog(
+            onDismiss = { showDisclosureDialog = false },
+            onOpenSettings = {
+                showDisclosureDialog = false
+                AutoClearBridge.openAccessibilitySettings(context)
+            }
+        )
     }
 }

@@ -105,6 +105,13 @@ class AppStateViewModel(
         }
     }
 
+    fun refreshAllFromStore() {
+        _account.value = store.loadAccount()
+        _config.value = store.loadConfig()
+        _counters.value = store.loadCounters()
+        _logs.value = store.loadLogs()
+    }
+
     // --- TikTok Connect & Sync ---
 
     fun applyExtractedProfile(extracted: ExtractedTikTokProfile, mode: WebViewMode) {

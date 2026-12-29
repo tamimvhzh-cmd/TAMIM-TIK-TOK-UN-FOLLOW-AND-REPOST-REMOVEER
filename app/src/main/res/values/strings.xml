@@ -7,4 +7,6 @@
     <string name="nav_tiktok">TikTok</string>
     <string name="nav_history">History</string>
     <string name="nav_admin">Admin</string>
+    <string name="accessibility_service_label">Tamim TT Auto Clear</string>
+    <string name="accessibility_service_description">শুধুমাত্র আপনি ফ্লোটিং Start বাটন চাপলে আসল TikTok অ্যাপে Following ও Remove repost বাটনে ট্যাপ করে ক্লিয়ার করতে সাহায্য করে।</string>
 </resources>

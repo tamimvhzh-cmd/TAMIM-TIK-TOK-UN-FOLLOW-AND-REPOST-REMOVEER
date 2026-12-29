@@ -258,7 +258,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(6.dp))
                     PolicyLine("ফলো (${config.activeMode.labelBn})", "${counters.effectiveFollowToday} / ${config.activeFollowDailyLimit}", GlowingSkyCyan)
                     PolicyLine("রিপোস্ট দৈনিক লিমিট", "${counters.effectiveRepostToday} / ${config.repostDailyLimit}", PearlPinkGlint)
-                    PolicyLine("কুলডাউন স্পিড", "${config.actionDelaySeconds} সেকেন্ড", AuroraViolet)
+                    PolicyLine("অটো-ক্লিয়ার স্পিড", "${"%.1f".format(config.autoActionDelayMs / 1000f)} সেকেন্ড", AuroraViolet)
                 }
             }
 
@@ -446,6 +446,7 @@ private fun LocalAdminPanelView(
     var repostLimit by remember(config.repostDailyLimit) { mutableFloatStateOf(config.repostDailyLimit.toFloat()) }
     var maxPerHour by remember(config.maxPerHour) { mutableFloatStateOf(config.maxPerHour.toFloat()) }
     var delaySec by remember(config.actionDelaySeconds) { mutableFloatStateOf(config.actionDelaySeconds.toFloat()) }
+    var autoDelaySec by remember(config.autoActionDelayMs) { mutableFloatStateOf(config.autoActionDelayMs / 1000f) }
     var queueEnabled by remember(config.queueEnabled) { mutableStateOf(config.queueEnabled) }
     var notice by remember(config.noticeBn) { mutableStateOf(config.noticeBn) }
     var newPin by remember { mutableStateOf("") }
@@ -498,7 +499,8 @@ private fun LocalAdminPanelView(
                 LimitSlider("রোজার দিনের ফলো লিমিট", "${ramadanLimit.roundToInt()} / দিন", ramadanLimit, 1f..1000f, RamadanGold) { ramadanLimit = it }
                 LimitSlider("রিপোস্ট দৈনিক লিমিট", "${repostLimit.roundToInt()} / দিন", repostLimit, 10f..5000f, PearlPinkGlint) { repostLimit = it }
                 LimitSlider("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "${maxPerHour.roundToInt()} / ঘণ্টা", maxPerHour, 10f..1000f, CosmicPeriwinkle) { maxPerHour = it }
-                LimitSlider("কুলডাউন ডিলে", "${delaySec.roundToInt()}s", delaySec, 2f..60f, AuroraViolet) { delaySec = it }
+                LimitSlider("অটো-ক্লিয়ার বিরতি (গতি)", "${"%.1f".format(autoDelaySec)}s", autoDelaySec, 1f..10f, SafeEmerald) { autoDelaySec = it }
+                LimitSlider("ম্যানুয়াল কিউ ডিলে", "${delaySec.roundToInt()}s", delaySec, 2f..60f, AuroraViolet) { delaySec = it }
             }
         }
 
@@ -556,6 +558,7 @@ private fun LocalAdminPanelView(
                             repostDailyLimit = repostLimit.roundToInt(),
                             maxPerHour = maxPerHour.roundToInt(),
                             actionDelaySeconds = delaySec.roundToInt(),
+                            autoActionDelayMs = (autoDelaySec * 1000f).roundToInt().coerceIn(900, 60000),
                             queueEnabled = queueEnabled,
                             noticeBn = notice.trim()
                         )

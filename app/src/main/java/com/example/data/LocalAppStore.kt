@@ -23,6 +23,7 @@ data class LocalAdminConfig(
     val repostDailyLimit: Int = 500,
     val maxPerHour: Int = 500,
     val actionDelaySeconds: Int = 10,
+    val autoActionDelayMs: Int = 1500,
     val queueEnabled: Boolean = true,
     val noticeBn: String = "নিরাপদ লিমিট মেনে ধীরে ধীরে ফলো ও রিপোস্ট ক্লিয়ার করুন।"
 ) {
@@ -73,6 +74,7 @@ class LocalAppStore(context: Context) {
                 .putInt(KEY_CFG_NORMAL, 5000)
                 .putInt(KEY_CFG_HOURLY, 500)
                 .putInt(KEY_CFG_REPOST, 500)
+                .putInt(KEY_CFG_AUTO_DELAY_MS, 1500)
                 .putInt(KEY_CFG_VERSION, CURRENT_CFG_VERSION)
                 .apply()
         }
@@ -121,6 +123,7 @@ class LocalAppStore(context: Context) {
         repostDailyLimit = prefs.getInt(KEY_CFG_REPOST, 500).coerceIn(1, 10000),
         maxPerHour = prefs.getInt(KEY_CFG_HOURLY, 500).coerceIn(1, 2000),
         actionDelaySeconds = prefs.getInt(KEY_CFG_DELAY, 10).coerceIn(2, 120),
+        autoActionDelayMs = prefs.getInt(KEY_CFG_AUTO_DELAY_MS, 1500).coerceIn(900, 60000),
         queueEnabled = prefs.getBoolean(KEY_CFG_QUEUE_ON, true),
         noticeBn = prefs.getString(
             KEY_CFG_NOTICE,
@@ -136,6 +139,7 @@ class LocalAppStore(context: Context) {
             .putInt(KEY_CFG_REPOST, config.repostDailyLimit.coerceIn(1, 10000))
             .putInt(KEY_CFG_HOURLY, config.maxPerHour.coerceIn(1, 2000))
             .putInt(KEY_CFG_DELAY, config.actionDelaySeconds.coerceIn(2, 120))
+            .putInt(KEY_CFG_AUTO_DELAY_MS, config.autoActionDelayMs.coerceIn(900, 60000))
             .putBoolean(KEY_CFG_QUEUE_ON, config.queueEnabled)
             .putString(KEY_CFG_NOTICE, config.noticeBn.take(300))
             .putInt(KEY_CFG_VERSION, CURRENT_CFG_VERSION)
@@ -340,7 +344,7 @@ class LocalAppStore(context: Context) {
         private const val KEY_TT_TOTAL_REPOSTS = "tt_total_reposts"
         private const val KEY_TT_LAST_SYNC = "tt_last_sync"
 
-        private const val CURRENT_CFG_VERSION = 2
+        private const val CURRENT_CFG_VERSION = 3
         private const val KEY_CFG_VERSION = "cfg_version"
         private const val KEY_CFG_NORMAL = "cfg_normal"
         private const val KEY_CFG_RAMADAN = "cfg_ramadan"
@@ -348,6 +352,7 @@ class LocalAppStore(context: Context) {
         private const val KEY_CFG_REPOST = "cfg_repost"
         private const val KEY_CFG_HOURLY = "cfg_hourly"
         private const val KEY_CFG_DELAY = "cfg_delay"
+        private const val KEY_CFG_AUTO_DELAY_MS = "cfg_auto_delay_ms"
         private const val KEY_CFG_QUEUE_ON = "cfg_queue_on"
         private const val KEY_CFG_NOTICE = "cfg_notice"
 
