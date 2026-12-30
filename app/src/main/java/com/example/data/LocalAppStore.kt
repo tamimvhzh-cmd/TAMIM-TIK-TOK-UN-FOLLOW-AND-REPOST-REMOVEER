@@ -23,6 +23,7 @@ data class LocalAdminConfig(
     val ramadanModeEnabled: Boolean = false,
     val repostDailyLimit: Int = 500,
     val privateVideoDailyLimit: Int = 5000,
+    val inboxDeleteDailyLimit: Int = 1000,
     val maxPerHour: Int = 5000,
     val actionDelaySeconds: Int = 10,
     val autoActionDelayMs: Int = 165,
@@ -41,6 +42,7 @@ data class DailyCounters(
     val followRemovedToday: Int = 0,
     val repostRemovedToday: Int = 0,
     val privateVideoToday: Int = 0,
+    val inboxDeleteToday: Int = 0,
     val hourWindowKey: String = currentHourWindowKey(),
     val hourCount: Int = 0
 ) {
@@ -53,6 +55,9 @@ data class DailyCounters(
     val effectivePrivateVideoToday: Int
         get() = if (dateKey == currentDateKey()) privateVideoToday else 0
 
+    val effectiveInboxDeleteToday: Int
+        get() = if (dateKey == currentDateKey()) inboxDeleteToday else 0
+
     val effectiveHourCount: Int
         get() = if (hourWindowKey == currentHourWindowKey()) hourCount else 0
 
@@ -64,6 +69,9 @@ data class DailyCounters(
 
     fun remainingPrivateVideoToday(config: LocalAdminConfig): Int =
         (config.privateVideoDailyLimit - effectivePrivateVideoToday).coerceAtLeast(0)
+
+    fun remainingInboxDeleteToday(config: LocalAdminConfig): Int =
+        (config.inboxDeleteDailyLimit - effectiveInboxDeleteToday).coerceAtLeast(0)
 
     fun remainingThisHour(config: LocalAdminConfig): Int =
         (config.maxPerHour - effectiveHourCount).coerceAtLeast(0)
@@ -134,6 +142,7 @@ class LocalAppStore(context: Context) {
         ramadanModeEnabled = prefs.getBoolean(KEY_CFG_RAMADAN_ON, false),
         repostDailyLimit = prefs.getInt(KEY_CFG_REPOST, 500).coerceIn(1, 100000),
         privateVideoDailyLimit = prefs.getInt(KEY_CFG_PRIVATE_LIMIT, 5000).coerceIn(1, 100000),
+        inboxDeleteDailyLimit = prefs.getInt(KEY_CFG_INBOX_LIMIT, 1000).coerceIn(1, 100000),
         maxPerHour = prefs.getInt(KEY_CFG_HOURLY, 5000).coerceIn(1, 100000),
         actionDelaySeconds = prefs.getInt(KEY_CFG_DELAY, 10).coerceIn(1, 300),
         autoActionDelayMs = prefs.getInt(KEY_CFG_AUTO_DELAY_MS, 165).coerceIn(10, 60000),
@@ -151,6 +160,7 @@ class LocalAppStore(context: Context) {
             .putBoolean(KEY_CFG_RAMADAN_ON, config.ramadanModeEnabled)
             .putInt(KEY_CFG_REPOST, config.repostDailyLimit.coerceIn(1, 100000))
             .putInt(KEY_CFG_PRIVATE_LIMIT, config.privateVideoDailyLimit.coerceIn(1, 100000))
+            .putInt(KEY_CFG_INBOX_LIMIT, config.inboxDeleteDailyLimit.coerceIn(1, 100000))
             .putInt(KEY_CFG_HOURLY, config.maxPerHour.coerceIn(1, 100000))
             .putInt(KEY_CFG_DELAY, config.actionDelaySeconds.coerceIn(1, 300))
             .putInt(KEY_CFG_AUTO_DELAY_MS, config.autoActionDelayMs.coerceIn(10, 60000))
@@ -180,12 +190,14 @@ class LocalAppStore(context: Context) {
         val follow = if (storedDate == today) prefs.getInt(KEY_CNT_FOLLOW, 0) else 0
         val repost = if (storedDate == today) prefs.getInt(KEY_CNT_REPOST, 0) else 0
         val priv = if (storedDate == today) prefs.getInt(KEY_CNT_PRIVATE, 0) else 0
+        val inbox = if (storedDate == today) prefs.getInt(KEY_CNT_INBOX, 0) else 0
         val hourCount = if (storedHour == hour) prefs.getInt(KEY_CNT_HOUR_COUNT, 0) else 0
         return DailyCounters(
             dateKey = today,
             followRemovedToday = follow,
             repostRemovedToday = repost,
             privateVideoToday = priv,
+            inboxDeleteToday = inbox,
             hourWindowKey = hour,
             hourCount = hourCount
         )
@@ -197,9 +209,35 @@ class LocalAppStore(context: Context) {
             .putInt(KEY_CNT_FOLLOW, counters.followRemovedToday.coerceAtLeast(0))
             .putInt(KEY_CNT_REPOST, counters.repostRemovedToday.coerceAtLeast(0))
             .putInt(KEY_CNT_PRIVATE, counters.privateVideoToday.coerceAtLeast(0))
+            .putInt(KEY_CNT_INBOX, counters.inboxDeleteToday.coerceAtLeast(0))
             .putString(KEY_CNT_HOUR_KEY, counters.hourWindowKey)
             .putInt(KEY_CNT_HOUR_COUNT, counters.hourCount.coerceAtLeast(0))
             .apply()
+    }
+
+    fun loadInboxProtectedNames(): List<String> {
+        val raw = prefs.getString(KEY_INBOX_PROTECTED, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveInboxProtectedNames(names: List<String>) {
+        val arr = JSONArray()
+        names.map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(150)
+            .forEach { arr.put(it.take(64)) }
+        prefs.edit().putString(KEY_INBOX_PROTECTED, arr.toString()).apply()
     }
 
     fun loadFollowing(): List<FollowingItem> {
@@ -369,6 +407,7 @@ class LocalAppStore(context: Context) {
         private const val KEY_CFG_RAMADAN_ON = "cfg_ramadan_on"
         private const val KEY_CFG_REPOST = "cfg_repost"
         private const val KEY_CFG_PRIVATE_LIMIT = "cfg_private_limit"
+        private const val KEY_CFG_INBOX_LIMIT = "cfg_inbox_limit"
         private const val KEY_CFG_HOURLY = "cfg_hourly"
         private const val KEY_CFG_DELAY = "cfg_delay"
         private const val KEY_CFG_AUTO_DELAY_MS = "cfg_auto_delay_ms"
@@ -379,9 +418,11 @@ class LocalAppStore(context: Context) {
         private const val KEY_CNT_FOLLOW = "cnt_follow"
         private const val KEY_CNT_REPOST = "cnt_repost"
         private const val KEY_CNT_PRIVATE = "cnt_private"
+        private const val KEY_CNT_INBOX = "cnt_inbox"
         private const val KEY_CNT_HOUR_KEY = "cnt_hour_key"
         private const val KEY_CNT_HOUR_COUNT = "cnt_hour_count"
 
+        private const val KEY_INBOX_PROTECTED = "inbox_protected_names"
         private const val KEY_FOLLOWING_LIST = "following_list"
         private const val KEY_REPOST_LIST = "repost_list"
         private const val KEY_LOGS_LIST = "logs_list"

@@ -75,6 +75,9 @@ class AppStateViewModel(
     private val _logs = MutableStateFlow(store.loadLogs())
     val logs: StateFlow<List<UnfollowLog>> = _logs.asStateFlow()
 
+    private val _inboxProtectedNames = MutableStateFlow(store.loadInboxProtectedNames())
+    val inboxProtectedNames: StateFlow<List<String>> = _inboxProtectedNames.asStateFlow()
+
     private val _followQueue = MutableStateFlow(QueueRunnerState())
     val followQueue: StateFlow<QueueRunnerState> = _followQueue.asStateFlow()
 
@@ -110,6 +113,30 @@ class AppStateViewModel(
         _config.value = store.loadConfig()
         _counters.value = store.loadCounters()
         _logs.value = store.loadLogs()
+        _inboxProtectedNames.value = store.loadInboxProtectedNames()
+    }
+
+    fun addInboxProtectedName(raw: String) {
+        val cleaned = raw.trim().removePrefix("@").trim()
+        if (cleaned.isBlank()) {
+            _toastMessage.value = "সঠিক নাম বা ইউজারনেম লিখুন।"
+            return
+        }
+        val current = _inboxProtectedNames.value
+        if (current.any { it.equals(cleaned, ignoreCase = true) }) {
+            _toastMessage.value = "এই নামটি আগে থেকেই সুরক্ষিত তালিকায় আছে।"
+            return
+        }
+        val updated = (listOf(cleaned) + current).take(150)
+        store.saveInboxProtectedNames(updated)
+        _inboxProtectedNames.value = updated
+        _toastMessage.value = "\"$cleaned\" সুরক্ষিত তালিকায় যোগ হয়েছে।"
+    }
+
+    fun removeInboxProtectedName(name: String) {
+        val updated = _inboxProtectedNames.value.filterNot { it.equals(name, ignoreCase = true) }
+        store.saveInboxProtectedNames(updated)
+        _inboxProtectedNames.value = updated
     }
 
     // --- TikTok Connect & Sync ---
@@ -851,6 +878,7 @@ class AppStateViewModel(
             followRemovedToday = 0,
             repostRemovedToday = 0,
             privateVideoToday = 0,
+            inboxDeleteToday = 0,
             hourWindowKey = currentHourWindowKey(),
             hourCount = 0
         )

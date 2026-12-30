@@ -14,7 +14,8 @@ import kotlinx.coroutines.flow.update
 enum class AutoClearMode(val labelBn: String) {
     FOLLOW("ফলো"),
     REPOST("রিপোস্ট"),
-    PRIVATE_VIDEO("প্রাইভেট")
+    PRIVATE_VIDEO("প্রাইভেট"),
+    INBOX_DELETE("ইনবক্স")
 }
 
 data class AutoClearUiState(
@@ -92,6 +93,7 @@ object AutoClearBridge {
                     AutoClearMode.FOLLOW -> "TikTok Following খুলে Start চাপুন"
                     AutoClearMode.REPOST -> "Repost ভিডিও খুলে Start চাপুন"
                     AutoClearMode.PRIVATE_VIDEO -> "প্রোফাইল ভিডিও বা Public posts খুলে Start চাপুন"
+                    AutoClearMode.INBOX_DELETE -> "TikTok Inbox খুলে Start চাপুন"
                 }
             )
         }

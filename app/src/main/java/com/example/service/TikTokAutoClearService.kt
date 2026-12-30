@@ -79,6 +79,9 @@ class TikTokAutoClearService : AccessibilityService() {
     private var pendingFollowDelta: Int = 0
     private var pendingRepostDelta: Int = 0
     private var pendingPrivateDelta: Int = 0
+    private var pendingInboxDelta: Int = 0
+    private val skippedInboxRowKeys = mutableSetOf<String>()
+    private var cachedInboxProtectedNames: List<String> = emptyList()
     private var lastSuccessLabel: String = ""
     private var lastSuccessMode: AutoClearMode = AutoClearMode.FOLLOW
     private var lastPillRefreshAt: Long = 0L
@@ -125,6 +128,31 @@ class TikTokAutoClearService : AccessibilityService() {
         val headerBottomY: Int,
         val footerTopY: Int,
         val isEmptyState: Boolean
+    )
+
+    private enum class InboxScreenType {
+        INBOX_LIST,
+        CONTEXT_MENU,
+        DELETE_DIALOG,
+        WRONG_SUB_SCREEN,
+        UNKNOWN
+    }
+
+    private data class InboxChatCandidate(
+        val rowKey: String,
+        val title: String,
+        val pressX: Float,
+        val pressY: Float,
+        val rowTop: Int
+    )
+
+    private data class InboxScreenAnalysis(
+        val screenType: InboxScreenType,
+        val isPinnedInMenu: Boolean,
+        val deleteMenuNode: AccessibilityNodeInfo?,
+        val confirmDeleteNode: AccessibilityNodeInfo?,
+        val headerBottomY: Int,
+        val bottomNavTopY: Int
     )
 
     override fun onServiceConnected() {
@@ -198,16 +226,19 @@ class TikTokAutoClearService : AccessibilityService() {
                         AutoClearMode.FOLLOW -> cnt.effectiveFollowToday
                         AutoClearMode.REPOST -> cnt.effectiveRepostToday
                         AutoClearMode.PRIVATE_VIDEO -> cnt.effectivePrivateVideoToday
+                        AutoClearMode.INBOX_DELETE -> cnt.effectiveInboxDeleteToday
                     },
                     dailyLimit = when (mode) {
                         AutoClearMode.FOLLOW -> cfg.activeFollowDailyLimit
                         AutoClearMode.REPOST -> cfg.repostDailyLimit
                         AutoClearMode.PRIVATE_VIDEO -> cfg.privateVideoDailyLimit
+                        AutoClearMode.INBOX_DELETE -> cfg.inboxDeleteDailyLimit
                     },
                     statusTextBn = when (mode) {
                         AutoClearMode.FOLLOW -> "Following লিস্ট খুলে Start চাপুন"
                         AutoClearMode.REPOST -> "Repost ভিডিও খুলে Start চাপুন"
                         AutoClearMode.PRIVATE_VIDEO -> "প্রোফাইল ভিডিও বা Public posts খুলে Start"
+                        AutoClearMode.INBOX_DELETE -> "TikTok Inbox খুলে Start চাপুন"
                     }
                 )
             }
@@ -239,6 +270,7 @@ class TikTokAutoClearService : AccessibilityService() {
                     AutoClearMode.FOLLOW -> "আনফলো চলছে..."
                     AutoClearMode.REPOST -> "রিপোস্ট ক্লিয়ার চলছে..."
                     AutoClearMode.PRIVATE_VIDEO -> "ভিডিও প্রাইভেট চলছে..."
+                    AutoClearMode.INBOX_DELETE -> "ইনবক্স ডিলিট চলছে..."
                 }
             )
             updateOverlayAppearance()
@@ -258,6 +290,7 @@ class TikTokAutoClearService : AccessibilityService() {
             AutoClearMode.FOLLOW -> cnt.remainingFollowToday(cfg)
             AutoClearMode.REPOST -> cnt.remainingRepostToday(cfg)
             AutoClearMode.PRIVATE_VIDEO -> cnt.remainingPrivateVideoToday(cfg)
+            AutoClearMode.INBOX_DELETE -> cnt.remainingInboxDeleteToday(cfg)
         }
         if (remainingDaily <= 0) {
             updatePillStatus("আজকের লিমিট পূর্ণ!")
@@ -271,9 +304,11 @@ class TikTokAutoClearService : AccessibilityService() {
         isRunning = true
         isPaused = false
         clickedRowKeys.clear()
+        skippedInboxRowKeys.clear()
         lastTikTokToastText = ""
         lastTikTokToastAt = 0L
         cachedWhitelist = loadWhitelistedHandles()
+        cachedInboxProtectedNames = store.loadInboxProtectedNames().map { it.trim().lowercase() }.filter { it.isNotBlank() }
         cachedDelayMs = cfg.autoActionDelayMs.coerceIn(10, 60000).toLong()
         updateOverlayAppearance()
         updatePillStatus(
@@ -281,6 +316,7 @@ class TikTokAutoClearService : AccessibilityService() {
                 AutoClearMode.FOLLOW -> "টার্বো আনফলো চলছে..."
                 AutoClearMode.REPOST -> "রিপোস্ট ক্লিয়ার চলছে..."
                 AutoClearMode.PRIVATE_VIDEO -> "অটো ভিডিও প্রাইভেট চলছে..."
+                AutoClearMode.INBOX_DELETE -> "ইনবক্স ডিলিট চলছে..."
             }
         )
 
@@ -290,6 +326,7 @@ class TikTokAutoClearService : AccessibilityService() {
                 AutoClearMode.FOLLOW -> runFollowClearLoop()
                 AutoClearMode.REPOST -> runRepostClearLoop()
                 AutoClearMode.PRIVATE_VIDEO -> runVideoPrivateLoop()
+                AutoClearMode.INBOX_DELETE -> runInboxDeleteLoop()
             }
         }
     }
@@ -1488,6 +1525,501 @@ class TikTokAutoClearService : AccessibilityService() {
     }
 
     // =========================================================================
+    // INBOX CHAT AUTO-DELETE ENGINE (Skip Pinned/Unpin + System Rows + Protected List)
+    // =========================================================================
+
+    private suspend fun runInboxDeleteLoop() {
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+
+        var emptyScrolls = 0
+        var unknownFrames = 0
+        var lastActionTitle = "Chat"
+
+        while (serviceScope.isActive && isRunning) {
+            if (isPaused) {
+                delay(220L)
+                continue
+            }
+            if (!checkLimitsOrStop(AutoClearMode.INBOX_DELETE)) break
+
+            val root = rootInActiveWindow
+            val pkg = root?.packageName?.toString().orEmpty()
+            if (pkg.isNotBlank() && pkg !in AutoClearBridge.TIKTOK_PACKAGES) {
+                pauseAutomation("TikTok অ্যাপে ফিরে যান")
+                delay(350L)
+                continue
+            }
+
+            val analysis = analyzeInboxScreen(screenW, screenH)
+
+            when (analysis.screenType) {
+                InboxScreenType.DELETE_DIALOG -> {
+                    unknownFrames = 0
+                    val confirmBtn = analysis.confirmDeleteNode
+                    if (confirmBtn != null) {
+                        clickNodeFast(confirmBtn)
+                        delay(380L)
+                        recordInboxDeleteSuccess(lastActionTitle)
+                        emptyScrolls = 0
+                    } else {
+                        delay(200L)
+                    }
+                    continue
+                }
+
+                InboxScreenType.CONTEXT_MENU -> {
+                    unknownFrames = 0
+                    if (analysis.isPinnedInMenu) {
+                        // Double-layer safety: "Unpin" present => pinned chat, NEVER delete!
+                        updatePillStatus("পিন চ্যাট বাদ: ${lastActionTitle.take(16)}")
+                        skippedInboxRowKeys.add(lastActionTitle.lowercase())
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        delay(320L)
+                    } else if (analysis.deleteMenuNode != null) {
+                        clickNodeFast(analysis.deleteMenuNode)
+                        var confirmed = false
+                        repeat(7) {
+                            delay(150L)
+                            val dlg = analyzeInboxScreen(screenW, screenH)
+                            if (dlg.screenType == InboxScreenType.DELETE_DIALOG && dlg.confirmDeleteNode != null) {
+                                clickNodeFast(dlg.confirmDeleteNode)
+                                confirmed = true
+                                return@repeat
+                            }
+                        }
+                        if (confirmed) {
+                            delay(380L)
+                            recordInboxDeleteSuccess(lastActionTitle)
+                            emptyScrolls = 0
+                        } else {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                            delay(280L)
+                        }
+                    } else {
+                        skippedInboxRowKeys.add(lastActionTitle.lowercase())
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        delay(280L)
+                    }
+                    continue
+                }
+
+                InboxScreenType.INBOX_LIST -> {
+                    unknownFrames = 0
+                    val candidate = findNextInboxChatCandidate(
+                        screenW = screenW,
+                        screenH = screenH,
+                        headerBottomY = analysis.headerBottomY,
+                        bottomNavTopY = analysis.bottomNavTopY
+                    )
+                    if (candidate == null) {
+                        emptyScrolls++
+                        if (emptyScrolls >= 3) {
+                            finishInboxDeleteComplete()
+                            break
+                        }
+                        updatePillStatus("পরবর্তী চ্যাট খোঁজা হচ্ছে...")
+                        performScrollDown(screenW, screenH)
+                        delay(650L)
+                        continue
+                    }
+
+                    lastActionTitle = candidate.title
+                    updatePillStatus("চেক করছে: ${candidate.title.take(18)}")
+                    val pressed = dispatchLongPressGesture(candidate.pressX, candidate.pressY, 620L)
+                    if (!pressed) {
+                        skippedInboxRowKeys.add(candidate.rowKey)
+                        delay(220L)
+                        continue
+                    }
+
+                    // Wait for context popup menu ("Pin"/"Unpin" + "Delete")
+                    var handledPopup = false
+                    repeat(7) {
+                        delay(150L)
+                        if (!isRunning || isPaused) return@repeat
+                        val popup = analyzeInboxScreen(screenW, screenH)
+                        if (popup.screenType == InboxScreenType.CONTEXT_MENU) {
+                            handledPopup = true
+                            if (popup.isPinnedInMenu) {
+                                // Pinned chat detected via "Unpin" option -> SKIP safely!
+                                skippedInboxRowKeys.add(candidate.rowKey)
+                                skippedInboxRowKeys.add(candidate.title.lowercase())
+                                updatePillStatus("পিন চ্যাট বাদ: ${candidate.title.take(16)}")
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                                delay(340L)
+                            } else if (popup.deleteMenuNode != null) {
+                                clickNodeFast(popup.deleteMenuNode)
+                                // Poll for "Delete this chat?" confirmation modal
+                                var deleted = false
+                                repeat(7) {
+                                    delay(145L)
+                                    val dlg = analyzeInboxScreen(screenW, screenH)
+                                    if (dlg.screenType == InboxScreenType.DELETE_DIALOG && dlg.confirmDeleteNode != null) {
+                                        clickNodeFast(dlg.confirmDeleteNode)
+                                        deleted = true
+                                        return@repeat
+                                    }
+                                }
+                                if (deleted) {
+                                    delay(400L)
+                                    recordInboxDeleteSuccess(candidate.title)
+                                    emptyScrolls = 0
+                                } else {
+                                    performGlobalAction(GLOBAL_ACTION_BACK)
+                                    skippedInboxRowKeys.add(candidate.rowKey)
+                                    delay(260L)
+                                }
+                            } else {
+                                skippedInboxRowKeys.add(candidate.rowKey)
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                                delay(260L)
+                            }
+                            return@repeat
+                        } else if (popup.screenType == InboxScreenType.DELETE_DIALOG && popup.confirmDeleteNode != null) {
+                            handledPopup = true
+                            clickNodeFast(popup.confirmDeleteNode)
+                            delay(400L)
+                            recordInboxDeleteSuccess(candidate.title)
+                            emptyScrolls = 0
+                            return@repeat
+                        }
+                    }
+
+                    if (!handledPopup && isRunning && !isPaused) {
+                        // Dismiss anything unintended (e.g., if a system row didn't show menu)
+                        skippedInboxRowKeys.add(candidate.rowKey)
+                        val checkNow = analyzeInboxScreen(screenW, screenH)
+                        if (checkNow.screenType == InboxScreenType.WRONG_SUB_SCREEN) {
+                            recoverToInboxList(screenW, screenH)
+                        }
+                        delay(200L)
+                    }
+                }
+
+                InboxScreenType.WRONG_SUB_SCREEN -> {
+                    val recovered = recoverToInboxList(screenW, screenH)
+                    if (!recovered) {
+                        pauseAutomation("Inbox-এ ফিরতে পারিনি — বিরতি")
+                        delay(420L)
+                    } else {
+                        unknownFrames = 0
+                    }
+                }
+
+                InboxScreenType.UNKNOWN -> {
+                    unknownFrames++
+                    if (unknownFrames >= 6) {
+                        pauseAutomation("TikTok Inbox পাওয়া যায়নি")
+                        unknownFrames = 0
+                    }
+                    delay(350L)
+                }
+            }
+        }
+    }
+
+    private fun analyzeInboxScreen(screenW: Int, screenH: Int): InboxScreenAnalysis {
+        val roots = collectAllRoots()
+        var hasInboxHeader = false
+        var hasBottomNavInbox = false
+        var hasBottomNavHome = false
+        var hasDeleteThisChat = false
+        var hasCannotBeUndone = false
+        var hasCancelBtn = false
+        var dialogDeleteNode: AccessibilityNodeInfo? = null
+
+        var hasMenuPin = false
+        var hasMenuUnpin = false
+        var hasMenuArchive = false
+        var hasMenuMute = false
+        var hasMenuReport = false
+        var menuDeleteNode: AccessibilityNodeInfo? = null
+
+        var headerBottomY = (screenH * 0.20f).toInt()
+        var bottomNavTopY = (screenH * 0.87f).toInt()
+
+        for (root in roots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 550) {
+                val node = queue.removeFirst()
+                visited++
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val lower = text.lowercase()
+                val descLower = desc.lowercase()
+
+                val r = Rect()
+                node.getBoundsInScreen(r)
+
+                if ((lower == "inbox" || descLower == "inbox") && !r.isEmpty) {
+                    if (r.top < screenH * 0.16f) {
+                        hasInboxHeader = true
+                        if (r.bottom + dp(6) > headerBottomY && r.bottom < screenH * 0.25f) {
+                            headerBottomY = r.bottom + dp(6)
+                        }
+                    } else if (r.top > screenH * 0.80f) {
+                        hasBottomNavInbox = true
+                        if (r.top - dp(6) < bottomNavTopY && r.top > screenH * 0.72f) {
+                            bottomNavTopY = r.top - dp(6)
+                        }
+                    }
+                }
+                if ((lower == "home" || descLower == "home") && !r.isEmpty && r.top > screenH * 0.80f) {
+                    hasBottomNavHome = true
+                }
+                if (lower == "create" && !r.isEmpty && r.top < screenH * 0.28f && r.left < screenW * 0.30f) {
+                    if (r.bottom + dp(12) > headerBottomY && r.bottom < screenH * 0.35f) {
+                        headerBottomY = r.bottom + dp(12)
+                    }
+                }
+                if ((lower.contains("new followers have moved") || lower.contains("find it in activity")) && !r.isEmpty && r.top < screenH * 0.38f) {
+                    if (r.bottom + dp(10) > headerBottomY && r.bottom < screenH * 0.42f) {
+                        headerBottomY = r.bottom + dp(10)
+                    }
+                }
+
+                // Dialog detection
+                if (lower.contains("delete this chat") || lower.contains("delete chat")) {
+                    hasDeleteThisChat = true
+                }
+                if (lower.contains("cannot be undone") || lower.contains("action cannot be undone")) {
+                    hasCannotBeUndone = true
+                }
+                if (lower == "cancel" || descLower == "cancel") {
+                    hasCancelBtn = true
+                }
+
+                // Popup context menu detection
+                if (lower == "pin" || descLower == "pin") hasMenuPin = true
+                if (lower == "unpin" || descLower == "unpin") hasMenuUnpin = true
+                if (lower == "archive" || descLower == "archive") hasMenuArchive = true
+                if (lower == "mute" || descLower == "mute") hasMenuMute = true
+                if (lower == "report" || descLower == "report") hasMenuReport = true
+
+                if (lower == "delete" || descLower == "delete") {
+                    // Dialog delete sits on right half near middle-bottom; popup delete sits inside menu list
+                    if (dialogDeleteNode == null && !r.isEmpty && r.centerX() > screenW * 0.45f) {
+                        dialogDeleteNode = node
+                    }
+                    if (menuDeleteNode == null && !r.isEmpty) {
+                        menuDeleteNode = node
+                    }
+                }
+
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+        }
+
+        val isDeleteDialog = hasDeleteThisChat || (hasCannotBeUndone && hasCancelBtn && dialogDeleteNode != null)
+        val isContextMenu = !isDeleteDialog &&
+            (hasMenuPin || hasMenuUnpin || hasMenuArchive) &&
+            (menuDeleteNode != null || hasMenuMute || hasMenuReport)
+
+        val screenType = when {
+            isDeleteDialog -> InboxScreenType.DELETE_DIALOG
+            isContextMenu -> InboxScreenType.CONTEXT_MENU
+            hasInboxHeader || (hasBottomNavInbox && hasBottomNavHome) -> InboxScreenType.INBOX_LIST
+            roots.isNotEmpty() -> InboxScreenType.WRONG_SUB_SCREEN
+            else -> InboxScreenType.UNKNOWN
+        }
+
+        return InboxScreenAnalysis(
+            screenType = screenType,
+            isPinnedInMenu = hasMenuUnpin,
+            deleteMenuNode = menuDeleteNode,
+            confirmDeleteNode = dialogDeleteNode ?: menuDeleteNode,
+            headerBottomY = headerBottomY.coerceIn((screenH * 0.10f).toInt(), (screenH * 0.42f).toInt()),
+            bottomNavTopY = bottomNavTopY.coerceIn((screenH * 0.72f).toInt(), (screenH * 0.94f).toInt())
+        )
+    }
+
+    private fun findNextInboxChatCandidate(
+        screenW: Int,
+        screenH: Int,
+        headerBottomY: Int,
+        bottomNavTopY: Int
+    ): InboxChatCandidate? {
+        val roots = collectAllRoots()
+        val minRowW = (screenW * 0.68f).toInt()
+        val minRowH = dp(48)
+        val maxRowH = dp(122)
+        val overlayRect = getOverlayScreenRect()
+
+        val candidates = mutableListOf<InboxChatCandidate>()
+        val seenRectTops = mutableSetOf<Int>()
+
+        for (root in roots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 650) {
+                val node = queue.removeFirst()
+                visited++
+                val r = Rect()
+                node.getBoundsInScreen(r)
+
+                if (!r.isEmpty &&
+                    r.width() >= minRowW &&
+                    r.height() in minRowH..maxRowH &&
+                    r.top >= headerBottomY &&
+                    r.bottom <= bottomNavTopY &&
+                    (node.isClickable || node.isLongClickable)
+                ) {
+                    val bucketTop = r.top / 20
+                    if (bucketTop !in seenRectTops) {
+                        val sb = StringBuilder()
+                        val descSb = StringBuilder()
+                        gatherTextAndDesc(node, sb, descSb, 0)
+                        val rowText = sb.toString().trim()
+                        val rowDesc = descSb.toString().trim()
+                        val combinedLower = "$rowText $rowDesc".lowercase()
+
+                        if (rowText.isNotBlank() && !shouldSkipInboxRow(combinedLower)) {
+                            val titleLine = extractFirstMeaningfulTitle(node).ifBlank { rowText.take(36) }
+                            val key = titleLine.lowercase().trim()
+                            if (key.isNotBlank() && key !in skippedInboxRowKeys) {
+                                // Long-press center-left (42% X) to avoid hitting the right camera button
+                                val pressX = screenW * 0.42f
+                                val pressY = r.exactCenterY()
+                                val underOverlay = overlayRect != null && overlayRect.contains(pressX.toInt(), pressY.toInt())
+                                if (!underOverlay) {
+                                    seenRectTops.add(bucketTop)
+                                    candidates.add(
+                                        InboxChatCandidate(
+                                            rowKey = key,
+                                            title = titleLine,
+                                            pressX = pressX,
+                                            pressY = pressY,
+                                            rowTop = r.top
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+        }
+
+        return candidates.minByOrNull { it.rowTop }
+    }
+
+    private fun shouldSkipInboxRow(combinedLower: String): Boolean {
+        val systemKeywords = listOf(
+            "activity & new followers",
+            "new followers have moved",
+            "find it in activity",
+            "system notifications",
+            "creator updates",
+            "tiktok shop",
+            "shop orders",
+            "monetization",
+            "account updates",
+            "privacy updates",
+            "liked your photo",
+            "liked your video",
+            "started following you",
+            "pinned",
+            "unpin"
+        )
+        if (systemKeywords.any { combinedLower.contains(it) }) return true
+        if (cachedInboxProtectedNames.any { prot -> prot.isNotBlank() && combinedLower.contains(prot) }) return true
+        if (skippedInboxRowKeys.any { skipped -> skipped.length >= 2 && combinedLower.contains(skipped) }) return true
+        return false
+    }
+
+    private fun extractFirstMeaningfulTitle(node: AccessibilityNodeInfo): String {
+        val texts = mutableListOf<String>()
+        collectTextsList(node, texts, 0)
+        return texts.firstOrNull { t ->
+            val low = t.lowercase()
+            t.length >= 2 &&
+                !low.startsWith("say hi to") &&
+                low != "sent" &&
+                low != "sent today" &&
+                low != "seen" &&
+                low != "now" &&
+                !Regex("""^\d+[smhdw]$""").matches(low)
+        }.orEmpty()
+    }
+
+    private fun collectTextsList(node: AccessibilityNodeInfo?, out: MutableList<String>, depth: Int) {
+        if (node == null || depth > 5 || out.size >= 8) return
+        val t = node.text?.toString()?.trim().orEmpty()
+        if (t.isNotBlank()) out.add(t)
+        for (i in 0 until node.childCount) {
+            collectTextsList(node.getChild(i), out, depth + 1)
+        }
+    }
+
+    private fun gatherTextAndDesc(
+        node: AccessibilityNodeInfo?,
+        textOut: StringBuilder,
+        descOut: StringBuilder,
+        depth: Int
+    ) {
+        if (node == null || depth > 5 || textOut.length > 160) return
+        val t = node.text?.toString()?.trim().orEmpty()
+        val d = node.contentDescription?.toString()?.trim().orEmpty()
+        if (t.isNotBlank()) textOut.append(t).append(' ')
+        if (d.isNotBlank()) descOut.append(d).append(' ')
+        for (i in 0 until node.childCount) {
+            gatherTextAndDesc(node.getChild(i), textOut, descOut, depth + 1)
+        }
+    }
+
+    private suspend fun recoverToInboxList(screenW: Int, screenH: Int): Boolean {
+        updatePillStatus("ব্যাক করে Inbox-এ ফিরছে...")
+        repeat(3) {
+            if (!isRunning || isPaused) return false
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(500L)
+            val check = analyzeInboxScreen(screenW, screenH)
+            if (check.screenType == InboxScreenType.INBOX_LIST) {
+                updatePillStatus("Inbox-এ ফিরে এসেছে...")
+                delay(240L)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun recordInboxDeleteSuccess(chatTitle: String) {
+        sessionCount++
+        pendingPersistCount++
+        pendingInboxDelta++
+        lastSuccessLabel = chatTitle.take(40)
+        lastSuccessMode = AutoClearMode.INBOX_DELETE
+        flushPendingStats()
+        updateOverlayAppearance()
+    }
+
+    private fun finishInboxDeleteComplete() {
+        flushPendingStats()
+        val cfg = store.loadConfig()
+        val cnt = store.loadCounters()
+        AutoClearBridge.updateState {
+            it.copy(
+                sessionRemoved = sessionCount,
+                dailyUsed = cnt.effectiveInboxDeleteToday,
+                dailyLimit = cfg.inboxDeleteDailyLimit,
+                statusTextBn = "সম্পন্ন! সব সাধারণ চ্যাট ডিলিট"
+            )
+        }
+        stopAutomation()
+        updatePillStatus("সম্পন্ন! সব সাধারণ চ্যাট ডিলিট")
+    }
+
+    // =========================================================================
     // HELPERS: Node Search, Gestures, Whitelist, Counters
     // =========================================================================
 
@@ -1684,13 +2216,14 @@ class TikTokAutoClearService : AccessibilityService() {
             AutoClearMode.FOLLOW -> (cnt.remainingFollowToday(cfg) - pendingFollowDelta).coerceAtLeast(0)
             AutoClearMode.REPOST -> (cnt.remainingRepostToday(cfg) - pendingRepostDelta).coerceAtLeast(0)
             AutoClearMode.PRIVATE_VIDEO -> (cnt.remainingPrivateVideoToday(cfg) - pendingPrivateDelta).coerceAtLeast(0)
+            AutoClearMode.INBOX_DELETE -> (cnt.remainingInboxDeleteToday(cfg) - pendingInboxDelta).coerceAtLeast(0)
         }
         if (dailyLeft <= 0) {
             stopAutomation()
             updatePillStatus("আজকের লিমিট পূর্ণ!")
             return false
         }
-        val pendingAll = pendingFollowDelta + pendingRepostDelta + pendingPrivateDelta
+        val pendingAll = pendingFollowDelta + pendingRepostDelta + pendingPrivateDelta + pendingInboxDelta
         if (cnt.remainingThisHour(cfg) - pendingAll <= 0) {
             stopAutomation()
             updatePillStatus("ঘণ্টার লিমিট পূর্ণ!")
@@ -1706,6 +2239,7 @@ class TikTokAutoClearService : AccessibilityService() {
             AutoClearMode.FOLLOW -> pendingFollowDelta++
             AutoClearMode.REPOST -> pendingRepostDelta++
             AutoClearMode.PRIVATE_VIDEO -> pendingPrivateDelta++
+            AutoClearMode.INBOX_DELETE -> pendingInboxDelta++
         }
         lastSuccessLabel = targetLabel
         lastSuccessMode = mode
@@ -1729,13 +2263,15 @@ class TikTokAutoClearService : AccessibilityService() {
         val fDelta = pendingFollowDelta
         val rDelta = pendingRepostDelta
         val pDelta = pendingPrivateDelta
-        val totalDelta = fDelta + rDelta + pDelta
+        val iDelta = pendingInboxDelta
+        val totalDelta = fDelta + rDelta + pDelta + iDelta
         if (totalDelta <= 0) return
 
         pendingPersistCount = 0
         pendingFollowDelta = 0
         pendingRepostDelta = 0
         pendingPrivateDelta = 0
+        pendingInboxDelta = 0
 
         val cfg = store.loadConfig()
         val old = store.loadCounters()
@@ -1744,6 +2280,7 @@ class TikTokAutoClearService : AccessibilityService() {
             followRemovedToday = old.effectiveFollowToday + fDelta,
             repostRemovedToday = old.effectiveRepostToday + rDelta,
             privateVideoToday = old.effectivePrivateVideoToday + pDelta,
+            inboxDeleteToday = old.effectiveInboxDeleteToday + iDelta,
             hourWindowKey = currentHourWindowKey(),
             hourCount = old.effectiveHourCount + totalDelta
         )
@@ -1763,10 +2300,11 @@ class TikTokAutoClearService : AccessibilityService() {
             AutoClearMode.FOLLOW -> LogActionType.UNFOLLOW
             AutoClearMode.REPOST -> LogActionType.REPOST_REMOVE
             AutoClearMode.PRIVATE_VIDEO -> LogActionType.VIDEO_PRIVATE
+            AutoClearMode.INBOX_DELETE -> LogActionType.INBOX_DELETE
         }
         store.appendLog(
             action = logAction,
-            target = if (totalDelta > 1 && lastSuccessMode != AutoClearMode.PRIVATE_VIDEO) {
+            target = if (totalDelta > 1 && lastSuccessMode != AutoClearMode.PRIVATE_VIDEO && lastSuccessMode != AutoClearMode.INBOX_DELETE) {
                 "${lastSuccessLabel.take(40)} (+${totalDelta - 1})"
             } else {
                 lastSuccessLabel.take(60)
@@ -1779,11 +2317,13 @@ class TikTokAutoClearService : AccessibilityService() {
             AutoClearMode.FOLLOW -> nextCnt.effectiveFollowToday
             AutoClearMode.REPOST -> nextCnt.effectiveRepostToday
             AutoClearMode.PRIVATE_VIDEO -> nextCnt.effectivePrivateVideoToday
+            AutoClearMode.INBOX_DELETE -> nextCnt.effectiveInboxDeleteToday
         }
         val limit = when (lastSuccessMode) {
             AutoClearMode.FOLLOW -> cfg.activeFollowDailyLimit
             AutoClearMode.REPOST -> cfg.repostDailyLimit
             AutoClearMode.PRIVATE_VIDEO -> cfg.privateVideoDailyLimit
+            AutoClearMode.INBOX_DELETE -> cfg.inboxDeleteDailyLimit
         }
         AutoClearBridge.updateState {
             it.copy(
@@ -1794,6 +2334,7 @@ class TikTokAutoClearService : AccessibilityService() {
                     AutoClearMode.FOLLOW -> "আনফলো: $sessionCount"
                     AutoClearMode.REPOST -> "রিপোস্ট রিমুভ: $sessionCount"
                     AutoClearMode.PRIVATE_VIDEO -> "প্রাইভেট হয়েছে: $sessionCount"
+                    AutoClearMode.INBOX_DELETE -> "ডিলিট হয়েছে: $sessionCount"
                 }
             )
         }
@@ -1853,12 +2394,14 @@ class TikTokAutoClearService : AccessibilityService() {
         AutoClearMode.FOLLOW -> "#00DFB8"
         AutoClearMode.REPOST -> "#FF3358"
         AutoClearMode.PRIVATE_VIDEO -> "#FFB800"
+        AutoClearMode.INBOX_DELETE -> "#38BDF8"
     }
 
     private fun modePillTitle(mode: AutoClearMode): String = when (mode) {
         AutoClearMode.FOLLOW -> "ফলো ক্লিয়ার"
         AutoClearMode.REPOST -> "রিপোস্ট ক্লিয়ার"
         AutoClearMode.PRIVATE_VIDEO -> "প্রাইভেট"
+        AutoClearMode.INBOX_DELETE -> "ইনবক্স"
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -2070,7 +2613,7 @@ class TikTokAutoClearService : AccessibilityService() {
             modeLabelView?.setTextColor(accentColor)
             countLabelView?.text = "$sessionCount"
             speedToggleBtn?.text = currentSpeedLabel(store.loadConfig().autoActionDelayMs)
-            speedToggleBtn?.visibility = if (activeMode == AutoClearMode.PRIVATE_VIDEO) View.GONE else View.VISIBLE
+            speedToggleBtn?.visibility = if (activeMode == AutoClearMode.PRIVATE_VIDEO || activeMode == AutoClearMode.INBOX_DELETE) View.GONE else View.VISIBLE
 
             playPauseBtn?.apply {
                 text = when {

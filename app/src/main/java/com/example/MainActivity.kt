@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.RepeatOn
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RepeatOn
@@ -70,6 +72,7 @@ import com.example.ui.AppStateViewModel
 import com.example.ui.components.BrandBackgroundBox
 import com.example.ui.screens.AccessibilityDisclosureDialog
 import com.example.ui.screens.FollowClearTabScreen
+import com.example.ui.screens.InboxTabScreen
 import com.example.ui.screens.PrivateVideoTabScreen
 import com.example.ui.screens.RepostClearTabScreen
 import com.example.ui.screens.SettingsScreen
@@ -94,6 +97,7 @@ private enum class BottomTab(
     REPOST("repost", "রিপোস্ট", Icons.Rounded.RepeatOn, Icons.Outlined.RepeatOn),
     FOLLOW("follow", "ফলো", Icons.Rounded.PersonRemove, Icons.Outlined.PersonRemove),
     PRIVATE("private", "প্রাইভেট", Icons.Rounded.Lock, Icons.Outlined.Lock),
+    INBOX("inbox", "ইনবক্স", Icons.Rounded.DeleteSweep, Icons.Outlined.DeleteSweep),
     SETTINGS("settings", "সেটিং", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
@@ -128,6 +132,7 @@ private fun TamimAppRoot() {
     val following by vm.following.collectAsStateWithLifecycle()
     val reposts by vm.reposts.collectAsStateWithLifecycle()
     val logs by vm.logs.collectAsStateWithLifecycle()
+    val inboxProtectedNames by vm.inboxProtectedNames.collectAsStateWithLifecycle()
     val followQueue by vm.followQueue.collectAsStateWithLifecycle()
     val repostQueue by vm.repostQueue.collectAsStateWithLifecycle()
     val toastMessage by vm.toastMessage.collectAsStateWithLifecycle()
@@ -192,6 +197,7 @@ private fun TamimAppRoot() {
                     AutoClearMode.FOLLOW -> "TikTok Following লিস্টে গিয়ে ফ্লোটিং Start চাপুন।"
                     AutoClearMode.REPOST -> "TikTok Reposts ভিডিও খুলে ফ্লোটিং Start চাপুন।"
                     AutoClearMode.PRIVATE_VIDEO -> "TikTok প্রোফাইল বা Public posts খুলে ফ্লোটিং Start চাপুন।"
+                    AutoClearMode.INBOX_DELETE -> "TikTok Inbox লিস্টে গিয়ে ফ্লোটিং Start চাপুন।"
                 }
             )
         }
@@ -408,6 +414,21 @@ private fun TamimAppRoot() {
                                     onEditManualCount = { handle, count ->
                                         vm.updateManualPublicVideos(handle, count)
                                     }
+                                )
+
+                                BottomTab.INBOX -> InboxTabScreen(
+                                    account = account,
+                                    config = config,
+                                    counters = counters,
+                                    protectedNames = inboxProtectedNames,
+                                    autoClearState = autoClearState,
+                                    isConnecting = isConnecting,
+                                    onConnectUsername = { vm.connectByUsername(it) },
+                                    onRequestEnableAssistant = { showDisclosureDialog = true },
+                                    onStartAutoInboxDelete = { startAutoClear(AutoClearMode.INBOX_DELETE) },
+                                    onOpenExternalTikTok = { openOwnProfileInTikTok() },
+                                    onAddProtectedName = { vm.addInboxProtectedName(it) },
+                                    onRemoveProtectedName = { vm.removeInboxProtectedName(it) }
                                 )
 
                                 BottomTab.SETTINGS -> SettingsScreen(

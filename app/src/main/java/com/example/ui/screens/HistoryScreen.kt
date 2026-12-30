@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Brightness3
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RepeatOn
@@ -49,6 +50,7 @@ import com.example.ui.theme.CosmicPeriwinkle
 import com.example.ui.theme.ElectricSapphire
 import com.example.ui.theme.FrostWhite
 import com.example.ui.theme.GlowingSkyCyan
+import com.example.ui.theme.InboxSkyBlue
 import com.example.ui.theme.MistBlue
 import com.example.ui.theme.PearlPinkGlint
 import com.example.ui.theme.RamadanGold
@@ -137,6 +139,7 @@ fun HistoryScreen(
                     LogActionType.REPOST_REMOVE -> Icons.Rounded.RepeatOn to PearlPinkGlint
                     LogActionType.REPOST_SYNC -> Icons.Rounded.RepeatOn to AuroraViolet
                     LogActionType.VIDEO_PRIVATE -> Icons.Rounded.Lock to RamadanGold
+                    LogActionType.INBOX_DELETE -> Icons.Rounded.DeleteSweep to InboxSkyBlue
                 }
                 Surface(
                     shape = RoundedCornerShape(16.dp),

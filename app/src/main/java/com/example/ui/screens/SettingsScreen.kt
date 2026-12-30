@@ -78,6 +78,7 @@ import com.example.ui.theme.DeepAbyssNavy
 import com.example.ui.theme.ElectricSapphire
 import com.example.ui.theme.FrostWhite
 import com.example.ui.theme.GlowingSkyCyan
+import com.example.ui.theme.InboxSkyBlue
 import com.example.ui.theme.MistBlue
 import com.example.ui.theme.NavyOutline
 import com.example.ui.theme.ObsidianBlack
@@ -260,6 +261,7 @@ fun SettingsScreen(
                     PolicyLine("ফলো (${config.activeMode.labelBn})", "${counters.effectiveFollowToday} / ${config.activeFollowDailyLimit}", GlowingSkyCyan)
                     PolicyLine("রিপোস্ট দৈনিক লিমিট", "${counters.effectiveRepostToday} / ${config.repostDailyLimit}", PearlPinkGlint)
                     PolicyLine("প্রাইভেট দৈনিক লিমিট", "${counters.effectivePrivateVideoToday} / ${config.privateVideoDailyLimit}", RamadanGold)
+                    PolicyLine("ইনবক্স দৈনিক লিমিট", "${counters.effectiveInboxDeleteToday} / ${config.inboxDeleteDailyLimit}", InboxSkyBlue)
                     val speedDisplay = if (config.autoActionDelayMs < 1000) {
                         val perSec = (1000f / config.autoActionDelayMs.coerceAtLeast(10)).roundToInt().coerceIn(1, 100)
                         "~$perSec/সেকেন্ড (${config.autoActionDelayMs}ms)"
@@ -454,6 +456,7 @@ private fun LocalAdminPanelView(
     var ramadanOn by remember(config.ramadanModeEnabled) { mutableStateOf(config.ramadanModeEnabled) }
     var repostLimitText by remember(config.repostDailyLimit) { mutableStateOf(config.repostDailyLimit.toString()) }
     var privateVideoLimitText by remember(config.privateVideoDailyLimit) { mutableStateOf(config.privateVideoDailyLimit.toString()) }
+    var inboxDeleteLimitText by remember(config.inboxDeleteDailyLimit) { mutableStateOf(config.inboxDeleteDailyLimit.toString()) }
     var maxPerHourText by remember(config.maxPerHour) { mutableStateOf(config.maxPerHour.toString()) }
     var delaySecText by remember(config.actionDelaySeconds) { mutableStateOf(config.actionDelaySeconds.toString()) }
     var autoDelayMsText by remember(config.autoActionDelayMs) { mutableStateOf(config.autoActionDelayMs.toString()) }
@@ -467,6 +470,7 @@ private fun LocalAdminPanelView(
     val parsedRamadan = ramadanLimitText.toIntOrNull()?.coerceIn(1, 100000) ?: config.ramadanDailyLimit
     val parsedRepost = repostLimitText.toIntOrNull()?.coerceIn(1, 100000) ?: config.repostDailyLimit
     val parsedPrivateVideo = privateVideoLimitText.toIntOrNull()?.coerceIn(1, 100000) ?: config.privateVideoDailyLimit
+    val parsedInboxDelete = inboxDeleteLimitText.toIntOrNull()?.coerceIn(1, 100000) ?: config.inboxDeleteDailyLimit
     val parsedHourly = maxPerHourText.toIntOrNull()?.coerceIn(1, 100000) ?: config.maxPerHour
     val parsedDelaySec = delaySecText.toIntOrNull()?.coerceIn(1, 300) ?: config.actionDelaySeconds
     val parsedAutoMs = autoDelayMsText.toIntOrNull()?.coerceIn(10, 60000) ?: config.autoActionDelayMs
@@ -483,7 +487,7 @@ private fun LocalAdminPanelView(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Admin Control Panel", style = MaterialTheme.typography.headlineSmall, color = FrostWhite, fontWeight = FontWeight.Bold)
-                    Text("আজ ফলো: ${counters.effectiveFollowToday} • রিপোস্ট: ${counters.effectiveRepostToday} • প্রাইভেট: ${counters.effectivePrivateVideoToday}", style = MaterialTheme.typography.bodySmall, color = GlowingSkyCyan)
+                    Text("আজ ফলো: ${counters.effectiveFollowToday} • রিপোস্ট: ${counters.effectiveRepostToday} • প্রাইভেট: ${counters.effectivePrivateVideoToday} • ইনবক্স: ${counters.effectiveInboxDeleteToday}", style = MaterialTheme.typography.bodySmall, color = GlowingSkyCyan)
                 }
             }
         }
@@ -615,6 +619,9 @@ private fun LocalAdminPanelView(
                 KeyboardLimitRow("ভিডিও প্রাইভেট দৈনিক লিমিট", "$parsedPrivateVideo / দিন", privateVideoLimitText, RamadanGold, "admin_private_video_limit_input") {
                     privateVideoLimitText = it.filter { c -> c.isDigit() }.take(6)
                 }
+                KeyboardLimitRow("ইনবক্স ডিলিট দৈনিক লিমিট", "$parsedInboxDelete / দিন", inboxDeleteLimitText, InboxSkyBlue, "admin_inbox_delete_limit_input") {
+                    inboxDeleteLimitText = it.filter { c -> c.isDigit() }.take(6)
+                }
                 KeyboardLimitRow("ঘণ্টাপ্রতি সর্বোচ্চ ক্যাপ", "$parsedHourly / ঘণ্টা", maxPerHourText, CosmicPeriwinkle, "admin_hourly_limit_input") {
                     maxPerHourText = it.filter { c -> c.isDigit() }.take(6)
                 }
@@ -677,6 +684,7 @@ private fun LocalAdminPanelView(
                             ramadanModeEnabled = ramadanOn,
                             repostDailyLimit = parsedRepost,
                             privateVideoDailyLimit = parsedPrivateVideo,
+                            inboxDeleteDailyLimit = parsedInboxDelete,
                             maxPerHour = parsedHourly,
                             actionDelaySeconds = parsedDelaySec,
                             autoActionDelayMs = parsedAutoMs,
