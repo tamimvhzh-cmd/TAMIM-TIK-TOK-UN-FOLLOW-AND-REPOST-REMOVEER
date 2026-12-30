@@ -1933,7 +1933,6 @@ class TikTokAutoClearService : AccessibilityService() {
         )
         if (systemKeywords.any { combinedLower.contains(it) }) return true
         if (cachedInboxProtectedNames.any { prot -> prot.isNotBlank() && combinedLower.contains(prot) }) return true
-        if (skippedInboxRowKeys.any { skipped -> skipped.length >= 2 && combinedLower.contains(skipped) }) return true
         return false
     }
 
