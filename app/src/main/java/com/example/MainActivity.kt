@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonRemove
 import androidx.compose.material.icons.outlined.RepeatOn
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.RepeatOn
 import androidx.compose.material.icons.rounded.Settings
@@ -68,6 +70,7 @@ import com.example.ui.AppStateViewModel
 import com.example.ui.components.BrandBackgroundBox
 import com.example.ui.screens.AccessibilityDisclosureDialog
 import com.example.ui.screens.FollowClearTabScreen
+import com.example.ui.screens.PrivateVideoTabScreen
 import com.example.ui.screens.RepostClearTabScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.clearTikTokWebViewCookies
@@ -88,8 +91,9 @@ private enum class BottomTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    REPOST("repost", "রিপোস্ট ক্লিয়ার", Icons.Rounded.RepeatOn, Icons.Outlined.RepeatOn),
-    FOLLOW("follow", "ফলো ক্লিয়ার", Icons.Rounded.PersonRemove, Icons.Outlined.PersonRemove),
+    REPOST("repost", "রিপোস্ট", Icons.Rounded.RepeatOn, Icons.Outlined.RepeatOn),
+    FOLLOW("follow", "ফলো", Icons.Rounded.PersonRemove, Icons.Outlined.PersonRemove),
+    PRIVATE("private", "প্রাইভেট", Icons.Rounded.Lock, Icons.Outlined.Lock),
     SETTINGS("settings", "সেটিং", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
@@ -184,10 +188,10 @@ private fun TamimAppRoot() {
             vm.showToast("আগে আপনার ফোনে TikTok অ্যাপ ইনস্টল করুন।")
         } else {
             vm.showToast(
-                if (mode == AutoClearMode.FOLLOW) {
-                    "TikTok Following লিস্টে গিয়ে ফ্লোটিং Start চাপুন।"
-                } else {
-                    "TikTok Reposts ভিডিও খুলে ফ্লোটিং Start চাপুন।"
+                when (mode) {
+                    AutoClearMode.FOLLOW -> "TikTok Following লিস্টে গিয়ে ফ্লোটিং Start চাপুন।"
+                    AutoClearMode.REPOST -> "TikTok Reposts ভিডিও খুলে ফ্লোটিং Start চাপুন।"
+                    AutoClearMode.PRIVATE_VIDEO -> "TikTok প্রোফাইল বা Public posts খুলে ফ্লোটিং Start চাপুন।"
                 }
             )
         }
@@ -387,6 +391,22 @@ private fun TamimAppRoot() {
                                     onAddManualHandle = { vm.addManualFollow(it) },
                                     onEditManualCount = { handle, count ->
                                         vm.updateManualCounts(handle, count, account.totalReposts)
+                                    }
+                                )
+
+                                BottomTab.PRIVATE -> PrivateVideoTabScreen(
+                                    account = account,
+                                    config = config,
+                                    counters = counters,
+                                    autoClearState = autoClearState,
+                                    isConnecting = isConnecting,
+                                    onConnectUsername = { vm.connectByUsername(it) },
+                                    onRequestEnableAssistant = { showDisclosureDialog = true },
+                                    onStartAutoPrivate = { startAutoClear(AutoClearMode.PRIVATE_VIDEO) },
+                                    onOpenExternalTikTok = { openOwnProfileInTikTok() },
+                                    onSyncProfile = { vm.syncConnectedProfile() },
+                                    onEditManualCount = { handle, count ->
+                                        vm.updateManualPublicVideos(handle, count)
                                     }
                                 )
 

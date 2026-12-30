@@ -15,6 +15,7 @@ data class PublicTikTokProfile(
     val avatarUrl: String,
     val totalFollowing: Int,
     val totalReposts: Int,
+    val totalPublicVideos: Int = 0,
     val fetchedFromWeb: Boolean
 )
 
@@ -53,7 +54,7 @@ object TikTokPublicProfileFetcher {
 
         // 1) Try full public profile HTML for exact following count + HD avatar
         val fromHtml = tryFetchFromProfileHtml(clean)
-        if (fromHtml != null && (fromHtml.avatarUrl.isNotBlank() || fromHtml.totalFollowing > 0 || fromHtml.displayName.isNotBlank())) {
+        if (fromHtml != null && (fromHtml.avatarUrl.isNotBlank() || fromHtml.totalFollowing > 0 || fromHtml.totalPublicVideos > 0 || fromHtml.displayName.isNotBlank())) {
             return@withContext fromHtml
         }
 
@@ -112,6 +113,7 @@ object TikTokPublicProfileFetcher {
             }
             val following = stats?.optInt("followingCount", 0)?.coerceAtLeast(0) ?: 0
             val reposts = stats?.optInt("repostCount", 0)?.coerceAtLeast(0) ?: 0
+            val videos = stats?.optInt("videoCount", 0)?.coerceAtLeast(0) ?: 0
 
             PublicTikTokProfile(
                 username = "@$uid",
@@ -119,6 +121,7 @@ object TikTokPublicProfileFetcher {
                 avatarUrl = avatar,
                 totalFollowing = following,
                 totalReposts = reposts,
+                totalPublicVideos = videos,
                 fetchedFromWeb = true
             )
         } catch (_: Exception) {

@@ -46,7 +46,8 @@ enum class LogActionType(val labelBn: String) {
     IMPORT("ইমপোর্ট"),
     PAUSE("পজ"),
     REPOST_REMOVE("রিপোস্ট রিমুভ"),
-    REPOST_SYNC("রিপোস্ট সিংক")
+    REPOST_SYNC("রিপোস্ট সিংক"),
+    VIDEO_PRIVATE("ভিডিও প্রাইভেট")
 }
 
 enum class LogResultStatus { SUCCESS, SKIPPED, PAUSED, LIMIT_REACHED }

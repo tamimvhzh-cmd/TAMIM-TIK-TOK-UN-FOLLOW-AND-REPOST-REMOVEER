@@ -78,9 +78,15 @@ class TikTokAutoClearService : AccessibilityService() {
     private var pendingPersistCount: Int = 0
     private var pendingFollowDelta: Int = 0
     private var pendingRepostDelta: Int = 0
+    private var pendingPrivateDelta: Int = 0
     private var lastSuccessLabel: String = ""
     private var lastSuccessMode: AutoClearMode = AutoClearMode.FOLLOW
     private var lastPillRefreshAt: Long = 0L
+
+    @Volatile
+    private var lastTikTokToastText: String = ""
+    @Volatile
+    private var lastTikTokToastAt: Long = 0L
 
     private data class FollowCandidate(
         val node: AccessibilityNodeInfo,
@@ -102,6 +108,25 @@ class TikTokAutoClearService : AccessibilityService() {
         val listIsExplicitlyEmpty: Boolean
     )
 
+    private enum class PrivateScreenType {
+        PUBLIC_POSTS_SCREEN,
+        SELECT_MULTIPLE_POPUP,
+        PROFILE_VIDEO_GRID,
+        WRONG_SUB_SCREEN,
+        MAIN_HOME_NAV,
+        UNKNOWN
+    }
+
+    private data class PrivateScreenAnalysis(
+        val screenType: PrivateScreenType,
+        val selectedCount: Int,
+        val makePrivateNode: AccessibilityNodeInfo?,
+        val selectMultipleNode: AccessibilityNodeInfo?,
+        val headerBottomY: Int,
+        val footerTopY: Int,
+        val isEmptyState: Boolean
+    )
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         store = LocalAppStore(applicationContext)
@@ -116,6 +141,13 @@ class TikTokAutoClearService : AccessibilityService() {
         val pkg = event?.packageName?.toString().orEmpty()
         if (pkg in AutoClearBridge.TIKTOK_PACKAGES) {
             lastTikTokPackageSeenAt = System.currentTimeMillis()
+            if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+                val toastMsg = event.text?.joinToString(" ")?.trim().orEmpty()
+                if (toastMsg.isNotBlank()) {
+                    lastTikTokToastText = toastMsg
+                    lastTikTokToastAt = System.currentTimeMillis()
+                }
+            }
         } else if (isRunning && !isPaused && pkg.isNotBlank() && pkg != packageName && pkg != "com.android.systemui") {
             // Confirm active window genuinely left TikTok (ignores keyboards, ColorOS smart sidebar, etc.)
             val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
@@ -162,12 +194,20 @@ class TikTokAutoClearService : AccessibilityService() {
                     isRunning = isRunning,
                     isPaused = isPaused,
                     sessionRemoved = sessionCount,
-                    dailyUsed = if (mode == AutoClearMode.FOLLOW) cnt.effectiveFollowToday else cnt.effectiveRepostToday,
-                    dailyLimit = if (mode == AutoClearMode.FOLLOW) cfg.activeFollowDailyLimit else cfg.repostDailyLimit,
-                    statusTextBn = if (mode == AutoClearMode.FOLLOW) {
-                        "Following লিস্ট খুলে Start চাপুন"
-                    } else {
-                        "Repost ভিডিও খুলে Start চাপুন"
+                    dailyUsed = when (mode) {
+                        AutoClearMode.FOLLOW -> cnt.effectiveFollowToday
+                        AutoClearMode.REPOST -> cnt.effectiveRepostToday
+                        AutoClearMode.PRIVATE_VIDEO -> cnt.effectivePrivateVideoToday
+                    },
+                    dailyLimit = when (mode) {
+                        AutoClearMode.FOLLOW -> cfg.activeFollowDailyLimit
+                        AutoClearMode.REPOST -> cfg.repostDailyLimit
+                        AutoClearMode.PRIVATE_VIDEO -> cfg.privateVideoDailyLimit
+                    },
+                    statusTextBn = when (mode) {
+                        AutoClearMode.FOLLOW -> "Following লিস্ট খুলে Start চাপুন"
+                        AutoClearMode.REPOST -> "Repost ভিডিও খুলে Start চাপুন"
+                        AutoClearMode.PRIVATE_VIDEO -> "প্রোফাইল ভিডিও বা Public posts খুলে Start"
                     }
                 )
             }
@@ -194,7 +234,13 @@ class TikTokAutoClearService : AccessibilityService() {
             startAutomation()
         } else if (isPaused) {
             isPaused = false
-            updatePillStatus(if (activeMode == AutoClearMode.FOLLOW) "আনফলো চলছে..." else "রিপোস্ট ক্লিয়ার চলছে...")
+            updatePillStatus(
+                when (activeMode) {
+                    AutoClearMode.FOLLOW -> "আনফলো চলছে..."
+                    AutoClearMode.REPOST -> "রিপোস্ট ক্লিয়ার চলছে..."
+                    AutoClearMode.PRIVATE_VIDEO -> "ভিডিও প্রাইভেট চলছে..."
+                }
+            )
             updateOverlayAppearance()
         } else {
             pauseAutomation("বিরতি নেওয়া হয়েছে")
@@ -208,10 +254,10 @@ class TikTokAutoClearService : AccessibilityService() {
             updatePillStatus("অ্যাডমিন কিউ বন্ধ রেখেছেন")
             return
         }
-        val remainingDaily = if (activeMode == AutoClearMode.FOLLOW) {
-            cnt.remainingFollowToday(cfg)
-        } else {
-            cnt.remainingRepostToday(cfg)
+        val remainingDaily = when (activeMode) {
+            AutoClearMode.FOLLOW -> cnt.remainingFollowToday(cfg)
+            AutoClearMode.REPOST -> cnt.remainingRepostToday(cfg)
+            AutoClearMode.PRIVATE_VIDEO -> cnt.remainingPrivateVideoToday(cfg)
         }
         if (remainingDaily <= 0) {
             updatePillStatus("আজকের লিমিট পূর্ণ!")
@@ -225,17 +271,25 @@ class TikTokAutoClearService : AccessibilityService() {
         isRunning = true
         isPaused = false
         clickedRowKeys.clear()
+        lastTikTokToastText = ""
+        lastTikTokToastAt = 0L
         cachedWhitelist = loadWhitelistedHandles()
         cachedDelayMs = cfg.autoActionDelayMs.coerceIn(10, 60000).toLong()
         updateOverlayAppearance()
-        updatePillStatus(if (activeMode == AutoClearMode.FOLLOW) "টার্বো আনফলো চলছে..." else "রিপোস্ট ক্লিয়ার চলছে...")
+        updatePillStatus(
+            when (activeMode) {
+                AutoClearMode.FOLLOW -> "টার্বো আনফলো চলছে..."
+                AutoClearMode.REPOST -> "রিপোস্ট ক্লিয়ার চলছে..."
+                AutoClearMode.PRIVATE_VIDEO -> "অটো ভিডিও প্রাইভেট চলছে..."
+            }
+        )
 
         workerJob?.cancel()
         workerJob = serviceScope.launch {
-            if (activeMode == AutoClearMode.FOLLOW) {
-                runFollowClearLoop()
-            } else {
-                runRepostClearLoop()
+            when (activeMode) {
+                AutoClearMode.FOLLOW -> runFollowClearLoop()
+                AutoClearMode.REPOST -> runRepostClearLoop()
+                AutoClearMode.PRIVATE_VIDEO -> runVideoPrivateLoop()
             }
         }
     }
@@ -821,6 +875,619 @@ class TikTokAutoClearService : AccessibilityService() {
     }
 
     // =========================================================================
+    // VIDEO PRIVATE ENGINE (English TikTok UI: "Select multiple" -> 25/batch -> "Make private")
+    // =========================================================================
+
+    private suspend fun runVideoPrivateLoop() {
+        val targetBatchSize = 25
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+
+        var emptyScrolls = 0
+        var unknownFrames = 0
+        var tapAttemptedInScroll = 0
+        var batchStartedAt = 0L
+        var gridRowOffset = 0
+
+        while (serviceScope.isActive && isRunning) {
+            if (isPaused) {
+                delay(220L)
+                continue
+            }
+            if (!checkLimitsOrStop(AutoClearMode.PRIVATE_VIDEO)) break
+
+            val root = rootInActiveWindow
+            val pkg = root?.packageName?.toString().orEmpty()
+            if (pkg.isNotBlank() && pkg !in AutoClearBridge.TIKTOK_PACKAGES) {
+                pauseAutomation("TikTok অ্যাপে ফিরে যান")
+                delay(350L)
+                continue
+            }
+
+            // Dismiss any confirmation dialog for "Make private" if TikTok shows one
+            if (tryClickConfirmMakePrivate()) {
+                delay(400L)
+                continue
+            }
+
+            val analysis = analyzePrivateScreen(screenW, screenH)
+
+            when (analysis.screenType) {
+                PrivateScreenType.SELECT_MULTIPLE_POPUP -> {
+                    unknownFrames = 0
+                    val selectBtn = analysis.selectMultipleNode
+                    if (selectBtn != null) {
+                        updatePillStatus("Select multiple খোলা হচ্ছে...")
+                        clickNodeFast(selectBtn)
+                        delay(750L)
+                        emptyScrolls = 0
+                        tapAttemptedInScroll = 0
+                        gridRowOffset = 0
+                        batchStartedAt = System.currentTimeMillis()
+                    } else {
+                        delay(250L)
+                    }
+                    continue
+                }
+
+                PrivateScreenType.PROFILE_VIDEO_GRID -> {
+                    unknownFrames = 0
+                    updatePillStatus("ভিডিও ধরে Select multiple...")
+                    val longPressTarget = findFirstProfileVideoPoint(root, analysis.headerBottomY, screenW, screenH)
+                    if (longPressTarget != null) {
+                        dispatchLongPressGesture(longPressTarget.first, longPressTarget.second, 680L)
+                        // Wait for popup menu ("Select multiple")
+                        var popupFound = false
+                        repeat(7) {
+                            delay(180L)
+                            val check = analyzePrivateScreen(screenW, screenH)
+                            if (check.screenType == PrivateScreenType.SELECT_MULTIPLE_POPUP && check.selectMultipleNode != null) {
+                                clickNodeFast(check.selectMultipleNode)
+                                popupFound = true
+                                return@repeat
+                            } else if (check.screenType == PrivateScreenType.PUBLIC_POSTS_SCREEN) {
+                                popupFound = true
+                                return@repeat
+                            }
+                        }
+                        if (popupFound) {
+                            delay(650L)
+                            emptyScrolls = 0
+                            tapAttemptedInScroll = 0
+                            gridRowOffset = 0
+                            batchStartedAt = System.currentTimeMillis()
+                        } else {
+                            delay(350L)
+                        }
+                    } else {
+                        if (analysis.isEmptyState) {
+                            finishPrivateVideosComplete()
+                            break
+                        }
+                        pauseAutomation("প্রোফাইল ভিডিও গ্রিড পাওয়া যায়নি")
+                        delay(450L)
+                    }
+                    continue
+                }
+
+                PrivateScreenType.PUBLIC_POSTS_SCREEN -> {
+                    unknownFrames = 0
+                    if (analysis.isEmptyState && analysis.selectedCount == 0) {
+                        finishPrivateVideosComplete()
+                        break
+                    }
+
+                    val sawMaxCapToast = isRecentToastContaining(
+                        keywords = listOf("up to 25", "max 25", "select up to"),
+                        sinceMs = batchStartedAt
+                    )
+
+                    val effectiveSelected = maxOf(analysis.selectedCount, tapAttemptedInScroll)
+                    val shouldSubmitBatch = analysis.selectedCount >= targetBatchSize ||
+                        sawMaxCapToast ||
+                        (effectiveSelected >= targetBatchSize && analysis.selectedCount > 0) ||
+                        (emptyScrolls >= 2 && analysis.selectedCount > 0) ||
+                        (emptyScrolls >= 2 && tapAttemptedInScroll > 0)
+
+                    if (shouldSubmitBatch) {
+                        val expectedBatch = if (analysis.selectedCount > 0) analysis.selectedCount else tapAttemptedInScroll.coerceAtMost(targetBatchSize)
+                        val makeBtn = analysis.makePrivateNode
+                        if (makeBtn != null) {
+                            updatePillStatus("$expectedBatch টি ভিডিও প্রাইভেট হচ্ছে...")
+                            val submitTime = System.currentTimeMillis()
+                            clickNodeFast(makeBtn)
+
+                            // Wait for optional confirm dialog OR "set to private" toast / UI refresh
+                            var confirmedCount = 0
+                            var completed = false
+                            repeat(10) {
+                                delay(280L)
+                                if (tryClickConfirmMakePrivate()) {
+                                    delay(350L)
+                                }
+                                val toastCount = parsePrivateSuccessToastCount(submitTime)
+                                if (toastCount != null && toastCount > 0) {
+                                    confirmedCount = toastCount
+                                    completed = true
+                                    return@repeat
+                                }
+                                val after = analyzePrivateScreen(screenW, screenH)
+                                if (after.screenType == PrivateScreenType.PUBLIC_POSTS_SCREEN && after.selectedCount == 0 && it >= 2) {
+                                    completed = true
+                                    return@repeat
+                                }
+                                if (after.screenType == PrivateScreenType.PROFILE_VIDEO_GRID && it >= 2) {
+                                    completed = true
+                                    return@repeat
+                                }
+                            }
+
+                            val finalBatch = when {
+                                confirmedCount > 0 -> confirmedCount
+                                completed -> expectedBatch
+                                else -> expectedBatch
+                            }
+                            recordPrivateBatch(finalBatch)
+                            tapAttemptedInScroll = 0
+                            emptyScrolls = 0
+                            gridRowOffset = 0
+                            batchStartedAt = System.currentTimeMillis()
+                            delay(850L)
+                            continue
+                        } else {
+                            delay(250L)
+                            continue
+                        }
+                    }
+
+                    // Otherwise select more videos in this batch (up to 25)
+                    val remainingToSelect = (targetBatchSize - effectiveSelected).coerceAtLeast(1)
+                    val explicitNodes = findExplicitVideoSelectNodes(root, analysis.headerBottomY, analysis.footerTopY, screenW)
+                    var clickedAny = false
+
+                    if (explicitNodes.isNotEmpty()) {
+                        var countNow = 0
+                        for (node in explicitNodes) {
+                            if (!isRunning || isPaused) break
+                            if (countNow >= remainingToSelect) break
+                            val r = Rect()
+                            node.getBoundsInScreen(r)
+                            val overlayRect = getOverlayScreenRect()
+                            if (overlayRect != null && overlayRect.contains(r.centerX(), r.centerY())) continue
+                            if (clickNodeFast(node)) {
+                                clickedAny = true
+                                countNow++
+                                tapAttemptedInScroll++
+                                updatePillStatus("সিলেক্ট: ${minOf(maxOf(analysis.selectedCount + countNow, tapAttemptedInScroll), targetBatchSize)}/25")
+                                delay(105L)
+                            }
+                        }
+                        if (clickedAny) {
+                            emptyScrolls = 0
+                            delay(220L)
+                            val afterTap = analyzePrivateScreen(screenW, screenH)
+                            if (afterTap.selectedCount < targetBatchSize && afterTap.selectedCount > 0 && countNow >= explicitNodes.size) {
+                                performScrollDown(screenW, screenH)
+                                delay(580L)
+                            }
+                            continue
+                        }
+                    } else {
+                        // Compute exact 3-column grid top-right ○ selection circles inside Public posts screen
+                        val targets = computeGridSelectionPoints(
+                            screenW = screenW,
+                            headerBottomY = analysis.headerBottomY,
+                            footerTopY = analysis.footerTopY,
+                            startRowIndex = gridRowOffset,
+                            maxCount = remainingToSelect
+                        )
+                        val overlayRect = getOverlayScreenRect()
+                        val validTargets = targets.filter { pt ->
+                            overlayRect == null || !overlayRect.contains(pt.first.toInt(), pt.second.toInt())
+                        }
+                        if (validTargets.isNotEmpty()) {
+                            val prevSelected = analysis.selectedCount
+                            var tappedHere = 0
+                            for ((tx, ty) in validTargets) {
+                                if (!isRunning || isPaused) break
+                                if (isRecentToastContaining(listOf("up to 25", "max 25", "select up to"), batchStartedAt)) {
+                                    break
+                                }
+                                if (dispatchTapGesture(tx, ty)) {
+                                    clickedAny = true
+                                    tappedHere++
+                                    tapAttemptedInScroll++
+                                    val displaySel = minOf(prevSelected + tappedHere, targetBatchSize)
+                                    updatePillStatus("সিলেক্ট: $displaySel/25")
+                                    delay(115L)
+                                }
+                            }
+                            delay(260L)
+                            val checkAfter = analyzePrivateScreen(screenW, screenH)
+                            if (checkAfter.selectedCount == prevSelected && prevSelected == 0 && tappedHere > 0) {
+                                // Nothing got selected — likely empty grid area
+                                emptyScrolls++
+                                tapAttemptedInScroll = 0
+                            } else if (checkAfter.selectedCount == prevSelected && prevSelected > 0) {
+                                // Reached end of selectable videos on this screen
+                                emptyScrolls++
+                            } else {
+                                emptyScrolls = 0
+                                if (checkAfter.selectedCount > 0) {
+                                    tapAttemptedInScroll = checkAfter.selectedCount
+                                }
+                            }
+
+                            if (checkAfter.selectedCount < targetBatchSize && emptyScrolls < 2) {
+                                gridRowOffset = 0
+                                performScrollDown(screenW, screenH)
+                                delay(620L)
+                            }
+                            continue
+                        }
+                    }
+
+                    // If nothing clicked in this pass, scroll down or declare empty
+                    emptyScrolls++
+                    if (emptyScrolls >= 2 && analysis.selectedCount == 0 && tapAttemptedInScroll == 0) {
+                        finishPrivateVideosComplete()
+                        break
+                    } else if (emptyScrolls < 2) {
+                        performScrollDown(screenW, screenH)
+                        delay(600L)
+                    }
+                }
+
+                PrivateScreenType.WRONG_SUB_SCREEN -> {
+                    val recovered = recoverToPublicPosts(screenW, screenH)
+                    if (!recovered) {
+                        pauseAutomation("Public posts-এ ফিরতে পারিনি")
+                        delay(450L)
+                    } else {
+                        unknownFrames = 0
+                        emptyScrolls = 0
+                    }
+                }
+
+                PrivateScreenType.MAIN_HOME_NAV -> {
+                    pauseAutomation("প্রোফাইল খুলে Resume চাপুন")
+                    delay(450L)
+                }
+
+                PrivateScreenType.UNKNOWN -> {
+                    unknownFrames++
+                    if (unknownFrames >= 6) {
+                        pauseAutomation("ভিডিও পেজ পাওয়া যায়নি")
+                        unknownFrames = 0
+                    }
+                    delay(350L)
+                }
+            }
+        }
+    }
+
+    private fun analyzePrivateScreen(screenW: Int, screenH: Int): PrivateScreenAnalysis {
+        val roots = collectAllRoots()
+        var hasPublicPostsHeader = false
+        var hasCancelTop = false
+        var hasMakePrivateBtn = false
+        var makePrivateNode: AccessibilityNodeInfo? = null
+        var selectMultipleNode: AccessibilityNodeInfo? = null
+        var selectedCount = 0
+        var hasEditProfile = false
+        var hasShareProfile = false
+        var hasBottomHomeNav = false
+        var hasEmptyText = false
+        var hasProfileNav = false
+        var headerBottomY = (screenH * 0.14f).toInt()
+        var footerTopY = (screenH * 0.87f).toInt()
+
+        val selectedRegex = Regex("""(\d{1,3})\s*selected""", RegexOption.IGNORE_CASE)
+
+        for (root in roots) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 550) {
+                val node = queue.removeFirst()
+                visited++
+                val text = node.text?.toString()?.trim().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                val lower = text.lowercase()
+                val descLower = desc.lowercase()
+
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+
+                if (lower == "select multiple" || descLower == "select multiple") {
+                    selectMultipleNode = node
+                }
+                if (lower == "public posts" || descLower == "public posts") {
+                    hasPublicPostsHeader = true
+                    if (!rect.isEmpty && rect.bottom > headerBottomY && rect.bottom < screenH * 0.28f) {
+                        headerBottomY = rect.bottom + dp(6)
+                    }
+                }
+                if ((lower == "cancel" || descLower == "cancel") && !rect.isEmpty && rect.top < screenH * 0.18f && rect.centerX() > screenW * 0.55f) {
+                    hasCancelTop = true
+                    if (rect.bottom > headerBottomY && rect.bottom < screenH * 0.28f) {
+                        headerBottomY = rect.bottom + dp(6)
+                    }
+                }
+                if (lower == "make private" || descLower == "make private") {
+                    hasMakePrivateBtn = true
+                    makePrivateNode = node
+                    if (!rect.isEmpty && rect.top > screenH * 0.65f && rect.top < footerTopY) {
+                        footerTopY = rect.top - dp(8)
+                    }
+                }
+                selectedRegex.find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { n ->
+                    if (n > selectedCount) selectedCount = n
+                    hasPublicPostsHeader = true
+                    if (!rect.isEmpty && rect.bottom > headerBottomY && rect.bottom < screenH * 0.28f) {
+                        headerBottomY = rect.bottom + dp(6)
+                    }
+                }
+                if (lower.contains("edit profile") || lower == "edit") {
+                    hasEditProfile = true
+                }
+                if (lower.contains("share profile")) {
+                    hasShareProfile = true
+                }
+                if ((lower == "home" || descLower == "home") && rect.top > screenH * 0.80f) {
+                    hasBottomHomeNav = true
+                }
+                if ((lower == "profile" || descLower == "profile") && rect.top > screenH * 0.80f) {
+                    hasProfileNav = true
+                }
+                if (lower.contains("no public posts") ||
+                    lower.contains("no videos yet") ||
+                    lower.contains("no posts yet") ||
+                    lower.contains("all videos are private") ||
+                    lower.contains("share your first video")
+                ) {
+                    hasEmptyText = true
+                }
+
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+        }
+
+        val screenType = when {
+            selectMultipleNode != null -> PrivateScreenType.SELECT_MULTIPLE_POPUP
+            hasMakePrivateBtn || (hasPublicPostsHeader && hasCancelTop) || selectedCount > 0 -> PrivateScreenType.PUBLIC_POSTS_SCREEN
+            hasEditProfile || hasShareProfile -> PrivateScreenType.PROFILE_VIDEO_GRID
+            hasBottomHomeNav && hasProfileNav -> PrivateScreenType.MAIN_HOME_NAV
+            roots.isNotEmpty() -> PrivateScreenType.WRONG_SUB_SCREEN
+            else -> PrivateScreenType.UNKNOWN
+        }
+
+        return PrivateScreenAnalysis(
+            screenType = screenType,
+            selectedCount = selectedCount,
+            makePrivateNode = makePrivateNode,
+            selectMultipleNode = selectMultipleNode,
+            headerBottomY = headerBottomY.coerceIn((screenH * 0.08f).toInt(), (screenH * 0.72f).toInt()),
+            footerTopY = footerTopY.coerceIn((screenH * 0.45f).toInt(), (screenH * 0.94f).toInt()),
+            isEmptyState = hasEmptyText
+        )
+    }
+
+    private fun tryClickConfirmMakePrivate(): Boolean {
+        val roots = collectAllRoots()
+        for (root in roots) {
+            val hasConfirmContext = findTextContaining(root, listOf("set to private", "make these", "make selected", "private?")) != null
+            if (!hasConfirmContext) continue
+            val confirmBtn = findExactTextNode(root, setOf("make private", "confirm", "yes", "ok"))
+            if (confirmBtn != null) {
+                return clickNodeFast(confirmBtn)
+            }
+        }
+        return false
+    }
+
+    private fun findTextContaining(root: AccessibilityNodeInfo, keywords: List<String>): AccessibilityNodeInfo? {
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var count = 0
+        while (queue.isNotEmpty() && count < 320) {
+            val node = queue.removeFirst()
+            count++
+            val t = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val d = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            if (keywords.any { t.contains(it) || d.contains(it) }) return node
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return null
+    }
+
+    private fun findFirstProfileVideoPoint(
+        root: AccessibilityNodeInfo?,
+        headerBottomY: Int,
+        screenW: Int,
+        screenH: Int
+    ): Pair<Float, Float>? {
+        // Prefer an actual video thumbnail node inside the profile 3-column grid
+        if (root != null) {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            val gridCandidates = mutableListOf<Rect>()
+            while (queue.isNotEmpty() && visited < 500) {
+                val node = queue.removeFirst()
+                visited++
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val looksLikeTile = r.width() in (screenW * 0.24f).toInt()..(screenW * 0.40f).toInt() &&
+                    r.height() in (screenW * 0.28f).toInt()..(screenW * 0.65f).toInt() &&
+                    r.top > screenH * 0.28f &&
+                    r.bottom < screenH * 0.90f &&
+                    (node.isClickable || node.isLongClickable)
+                if (looksLikeTile) {
+                    gridCandidates.add(r)
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            }
+            val best = gridCandidates.minWithOrNull(compareBy({ it.top / 40 }, { it.left }))
+            if (best != null) {
+                return best.exactCenterX() to best.exactCenterY()
+            }
+        }
+        // Fallback: first column of profile video grid
+        return (screenW * 0.17f) to (screenH * 0.62f).coerceAtLeast(headerBottomY + dp(80).toFloat())
+    }
+
+    private fun findExplicitVideoSelectNodes(
+        root: AccessibilityNodeInfo?,
+        headerBottomY: Int,
+        footerTopY: Int,
+        screenW: Int
+    ): List<AccessibilityNodeInfo> {
+        if (root == null) return emptyList()
+        val found = mutableListOf<Pair<Rect, AccessibilityNodeInfo>>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < 650) {
+            val node = queue.removeFirst()
+            visited++
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.isEmpty || r.top < headerBottomY || r.bottom > footerTopY) {
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+                continue
+            }
+            val cls = node.className?.toString().orEmpty().lowercase()
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+            val isUncheckedSelector = (node.isCheckable && !node.isChecked) ||
+                ((cls.contains("checkbox") || cls.contains("radiobutton")) && !node.isChecked) ||
+                (desc.contains("not selected") || desc.contains("unselected") || desc == "select")
+
+            if (isUncheckedSelector && r.width() <= (screenW * 0.25f).toInt() && r.height() <= (screenW * 0.25f).toInt()) {
+                found.add(r to node)
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        return found
+            .sortedWith(compareBy({ it.first.top / 40 }, { it.first.left }))
+            .map { it.second }
+    }
+
+    private fun computeGridSelectionPoints(
+        screenW: Int,
+        headerBottomY: Int,
+        footerTopY: Int,
+        startRowIndex: Int,
+        maxCount: Int
+    ): List<Pair<Float, Float>> {
+        val points = mutableListOf<Pair<Float, Float>>()
+        val cols = 3
+        val tileW = screenW / cols.toFloat()
+        val tileH = tileW * 1.33f
+        val startY = headerBottomY + dp(20).toFloat()
+        val safeEndY = footerTopY - dp(16).toFloat()
+        if (safeEndY <= startY) return emptyList()
+
+        val maxRows = ((safeEndY - startY) / tileH).toInt().coerceAtLeast(1)
+        for (row in startRowIndex until maxRows) {
+            val circleY = startY + row * tileH + dp(12).toFloat()
+            if (circleY > safeEndY) break
+            for (col in 0 until cols) {
+                if (points.size >= maxCount) return points
+                val circleX = (col + 1) * tileW - dp(18).toFloat()
+                points.add(circleX to circleY)
+            }
+        }
+        return points
+    }
+
+    private suspend fun recoverToPublicPosts(screenW: Int, screenH: Int): Boolean {
+        updatePillStatus("ব্যাক করে ফিরছে...")
+        repeat(3) {
+            if (!isRunning || isPaused) return false
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            delay(520L)
+            val check = analyzePrivateScreen(screenW, screenH)
+            if (check.screenType == PrivateScreenType.PUBLIC_POSTS_SCREEN ||
+                check.screenType == PrivateScreenType.PROFILE_VIDEO_GRID ||
+                check.screenType == PrivateScreenType.SELECT_MULTIPLE_POPUP
+            ) {
+                updatePillStatus("ফিরে এসেছে — রিজিউম হচ্ছে...")
+                delay(250L)
+                return true
+            }
+            if (check.screenType == PrivateScreenType.MAIN_HOME_NAV) {
+                return false
+            }
+        }
+        return false
+    }
+
+    private fun isRecentToastContaining(keywords: List<String>, sinceMs: Long): Boolean {
+        if (lastTikTokToastAt <= sinceMs || lastTikTokToastAt == 0L) return false
+        val lower = lastTikTokToastText.lowercase()
+        return keywords.any { lower.contains(it) }
+    }
+
+    private fun parsePrivateSuccessToastCount(sinceMs: Long): Int? {
+        if (lastTikTokToastAt < sinceMs || lastTikTokToastAt == 0L) return null
+        val lower = lastTikTokToastText.lowercase()
+        if (!lower.contains("set to private") && !lower.contains("private")) return null
+        return Regex("""(\d{1,3})""").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private fun recordPrivateBatch(batchCount: Int) {
+        if (batchCount <= 0) return
+        sessionCount += batchCount
+        pendingPersistCount += batchCount
+        pendingPrivateDelta += batchCount
+        lastSuccessLabel = "$batchCount টি ভিডিও প্রাইভেট"
+        lastSuccessMode = AutoClearMode.PRIVATE_VIDEO
+        flushPendingStats()
+        updateOverlayAppearance()
+    }
+
+    private fun finishPrivateVideosComplete() {
+        flushPendingStats()
+        val acc = store.loadAccount()
+        if (acc.connected) {
+            store.saveAccount(acc.copy(totalPublicVideos = 0))
+        }
+        val cfg = store.loadConfig()
+        val cnt = store.loadCounters()
+        AutoClearBridge.updateState {
+            it.copy(
+                sessionRemoved = sessionCount,
+                dailyUsed = cnt.effectivePrivateVideoToday,
+                dailyLimit = cfg.privateVideoDailyLimit,
+                statusTextBn = "সম্পন্ন! সব ভিডিও প্রাইভেট"
+            )
+        }
+        stopAutomation()
+        updatePillStatus("সম্পন্ন! সব ভিডিও প্রাইভেট")
+    }
+
+    private fun dispatchLongPressGesture(x: Float, y: Float, durationMs: Long = 650L): Boolean {
+        return try {
+            val path = Path().apply { moveTo(x, y) }
+            val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
+            dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // =========================================================================
     // HELPERS: Node Search, Gestures, Whitelist, Counters
     // =========================================================================
 
@@ -1013,17 +1680,18 @@ class TikTokAutoClearService : AccessibilityService() {
             updatePillStatus("অ্যাডমিন বন্ধ রেখেছেন")
             return false
         }
-        val dailyLeft = if (mode == AutoClearMode.FOLLOW) {
-            (cnt.remainingFollowToday(cfg) - pendingFollowDelta).coerceAtLeast(0)
-        } else {
-            (cnt.remainingRepostToday(cfg) - pendingRepostDelta).coerceAtLeast(0)
+        val dailyLeft = when (mode) {
+            AutoClearMode.FOLLOW -> (cnt.remainingFollowToday(cfg) - pendingFollowDelta).coerceAtLeast(0)
+            AutoClearMode.REPOST -> (cnt.remainingRepostToday(cfg) - pendingRepostDelta).coerceAtLeast(0)
+            AutoClearMode.PRIVATE_VIDEO -> (cnt.remainingPrivateVideoToday(cfg) - pendingPrivateDelta).coerceAtLeast(0)
         }
         if (dailyLeft <= 0) {
             stopAutomation()
             updatePillStatus("আজকের লিমিট পূর্ণ!")
             return false
         }
-        if (cnt.remainingThisHour(cfg) - (pendingFollowDelta + pendingRepostDelta) <= 0) {
+        val pendingAll = pendingFollowDelta + pendingRepostDelta + pendingPrivateDelta
+        if (cnt.remainingThisHour(cfg) - pendingAll <= 0) {
             stopAutomation()
             updatePillStatus("ঘণ্টার লিমিট পূর্ণ!")
             return false
@@ -1034,7 +1702,11 @@ class TikTokAutoClearService : AccessibilityService() {
     private fun recordSuccessFast(mode: AutoClearMode, targetLabel: String) {
         sessionCount++
         pendingPersistCount++
-        if (mode == AutoClearMode.FOLLOW) pendingFollowDelta++ else pendingRepostDelta++
+        when (mode) {
+            AutoClearMode.FOLLOW -> pendingFollowDelta++
+            AutoClearMode.REPOST -> pendingRepostDelta++
+            AutoClearMode.PRIVATE_VIDEO -> pendingPrivateDelta++
+        }
         lastSuccessLabel = targetLabel
         lastSuccessMode = mode
 
@@ -1056,12 +1728,14 @@ class TikTokAutoClearService : AccessibilityService() {
     private fun flushPendingStats() {
         val fDelta = pendingFollowDelta
         val rDelta = pendingRepostDelta
-        val totalDelta = fDelta + rDelta
+        val pDelta = pendingPrivateDelta
+        val totalDelta = fDelta + rDelta + pDelta
         if (totalDelta <= 0) return
 
         pendingPersistCount = 0
         pendingFollowDelta = 0
         pendingRepostDelta = 0
+        pendingPrivateDelta = 0
 
         val cfg = store.loadConfig()
         val old = store.loadCounters()
@@ -1069,6 +1743,7 @@ class TikTokAutoClearService : AccessibilityService() {
             dateKey = currentDateKey(),
             followRemovedToday = old.effectiveFollowToday + fDelta,
             repostRemovedToday = old.effectiveRepostToday + rDelta,
+            privateVideoToday = old.effectivePrivateVideoToday + pDelta,
             hourWindowKey = currentHourWindowKey(),
             hourCount = old.effectiveHourCount + totalDelta
         )
@@ -1078,26 +1753,48 @@ class TikTokAutoClearService : AccessibilityService() {
         if (acc.connected) {
             val updatedAcc = acc.copy(
                 totalFollowing = (acc.totalFollowing - fDelta).coerceAtLeast(0),
-                totalReposts = (acc.totalReposts - rDelta).coerceAtLeast(0)
+                totalReposts = (acc.totalReposts - rDelta).coerceAtLeast(0),
+                totalPublicVideos = (acc.totalPublicVideos - pDelta).coerceAtLeast(0)
             )
             store.saveAccount(updatedAcc)
         }
 
+        val logAction = when (lastSuccessMode) {
+            AutoClearMode.FOLLOW -> LogActionType.UNFOLLOW
+            AutoClearMode.REPOST -> LogActionType.REPOST_REMOVE
+            AutoClearMode.PRIVATE_VIDEO -> LogActionType.VIDEO_PRIVATE
+        }
         store.appendLog(
-            action = if (lastSuccessMode == AutoClearMode.FOLLOW) LogActionType.UNFOLLOW else LogActionType.REPOST_REMOVE,
-            target = if (totalDelta > 1) "${lastSuccessLabel.take(40)} (+${totalDelta - 1})" else lastSuccessLabel.take(60),
+            action = logAction,
+            target = if (totalDelta > 1 && lastSuccessMode != AutoClearMode.PRIVATE_VIDEO) {
+                "${lastSuccessLabel.take(40)} (+${totalDelta - 1})"
+            } else {
+                lastSuccessLabel.take(60)
+            },
             status = LogResultStatus.SUCCESS,
             mode = cfg.activeMode
         )
 
-        val used = if (lastSuccessMode == AutoClearMode.FOLLOW) nextCnt.effectiveFollowToday else nextCnt.effectiveRepostToday
-        val limit = if (lastSuccessMode == AutoClearMode.FOLLOW) cfg.activeFollowDailyLimit else cfg.repostDailyLimit
+        val used = when (lastSuccessMode) {
+            AutoClearMode.FOLLOW -> nextCnt.effectiveFollowToday
+            AutoClearMode.REPOST -> nextCnt.effectiveRepostToday
+            AutoClearMode.PRIVATE_VIDEO -> nextCnt.effectivePrivateVideoToday
+        }
+        val limit = when (lastSuccessMode) {
+            AutoClearMode.FOLLOW -> cfg.activeFollowDailyLimit
+            AutoClearMode.REPOST -> cfg.repostDailyLimit
+            AutoClearMode.PRIVATE_VIDEO -> cfg.privateVideoDailyLimit
+        }
         AutoClearBridge.updateState {
             it.copy(
                 sessionRemoved = sessionCount,
                 dailyUsed = used,
                 dailyLimit = limit,
-                statusTextBn = if (lastSuccessMode == AutoClearMode.FOLLOW) "আনফলো: $sessionCount" else "রিপোস্ট রিমুভ: $sessionCount"
+                statusTextBn = when (lastSuccessMode) {
+                    AutoClearMode.FOLLOW -> "আনফলো: $sessionCount"
+                    AutoClearMode.REPOST -> "রিপোস্ট রিমুভ: $sessionCount"
+                    AutoClearMode.PRIVATE_VIDEO -> "প্রাইভেট হয়েছে: $sessionCount"
+                }
             )
         }
         mainHandler.post { countLabelView?.text = "$sessionCount" }
@@ -1152,9 +1849,21 @@ class TikTokAutoClearService : AccessibilityService() {
     // DRAGGABLE FLOATING CONTROL PILL (TYPE_ACCESSIBILITY_OVERLAY)
     // =========================================================================
 
+    private fun modeAccentHex(mode: AutoClearMode): String = when (mode) {
+        AutoClearMode.FOLLOW -> "#00DFB8"
+        AutoClearMode.REPOST -> "#FF3358"
+        AutoClearMode.PRIVATE_VIDEO -> "#FFB800"
+    }
+
+    private fun modePillTitle(mode: AutoClearMode): String = when (mode) {
+        AutoClearMode.FOLLOW -> "ফলো ক্লিয়ার"
+        AutoClearMode.REPOST -> "রিপোস্ট ক্লিয়ার"
+        AutoClearMode.PRIVATE_VIDEO -> "প্রাইভেট"
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun createFloatingPill() {
-        val accentHex = if (activeMode == AutoClearMode.FOLLOW) "#00DFB8" else "#FF3358"
+        val accentHex = modeAccentHex(activeMode)
         val accentColor = Color.parseColor(accentHex)
 
         val root = LinearLayout(this).apply {
@@ -1176,7 +1885,7 @@ class TikTokAutoClearService : AccessibilityService() {
         }
 
         val modeLabel = TextView(this).apply {
-            text = "${activeMode.labelBn} ক্লিয়ার"
+            text = modePillTitle(activeMode)
             setTextColor(accentColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             typeface = Typeface.DEFAULT_BOLD
@@ -1349,7 +2058,7 @@ class TikTokAutoClearService : AccessibilityService() {
 
     private fun updateOverlayAppearance() {
         mainHandler.post {
-            val accentHex = if (activeMode == AutoClearMode.FOLLOW) "#00DFB8" else "#FF3358"
+            val accentHex = modeAccentHex(activeMode)
             val accentColor = Color.parseColor(accentHex)
             pillContainer?.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -1357,10 +2066,11 @@ class TikTokAutoClearService : AccessibilityService() {
                 setColor(Color.parseColor("#FF16181D"))
                 setStroke(dp(1.5f), accentColor)
             }
-            modeLabelView?.text = "${activeMode.labelBn} ক্লিয়ার"
+            modeLabelView?.text = modePillTitle(activeMode)
             modeLabelView?.setTextColor(accentColor)
             countLabelView?.text = "$sessionCount"
             speedToggleBtn?.text = currentSpeedLabel(store.loadConfig().autoActionDelayMs)
+            speedToggleBtn?.visibility = if (activeMode == AutoClearMode.PRIVATE_VIDEO) View.GONE else View.VISIBLE
 
             playPauseBtn?.apply {
                 text = when {

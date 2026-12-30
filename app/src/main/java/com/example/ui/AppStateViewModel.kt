@@ -141,6 +141,7 @@ class AppStateViewModel(
             avatarUrl = extracted.avatarUrl.ifBlank { current.avatarUrl },
             totalFollowing = effectiveFollowing,
             totalReposts = effectiveReposts,
+            totalPublicVideos = current.totalPublicVideos,
             lastSyncedAt = System.currentTimeMillis()
         )
         store.saveAccount(updatedAccount)
@@ -259,6 +260,11 @@ class AppStateViewModel(
                     } else {
                         maxOf(current.totalReposts, _reposts.value.size)
                     },
+                    totalPublicVideos = if (fetched.totalPublicVideos > 0) {
+                        fetched.totalPublicVideos
+                    } else {
+                        current.totalPublicVideos
+                    },
                     lastSyncedAt = System.currentTimeMillis()
                 )
                 store.saveAccount(updated)
@@ -308,6 +314,26 @@ class AppStateViewModel(
         store.saveAccount(updated)
         _account.value = updated
         _toastMessage.value = "অ্যাকাউন্ট তথ্য আপডেট হয়েছে।"
+    }
+
+    fun updateManualPublicVideos(handle: String, totalVideos: Int) {
+        val current = _account.value
+        val cleanHandle = handle.trim().let {
+            when {
+                it.isBlank() -> current.username.ifBlank { "@tiktok_user" }
+                it.startsWith("@") -> it
+                else -> "@$it"
+            }
+        }
+        val updated = current.copy(
+            connected = true,
+            username = cleanHandle,
+            totalPublicVideos = totalVideos.coerceAtLeast(0),
+            lastSyncedAt = System.currentTimeMillis()
+        )
+        store.saveAccount(updated)
+        _account.value = updated
+        _toastMessage.value = "মোট পাবলিক ভিডিও আপডেট হয়েছে।"
     }
 
     fun logoutTikTok() {
@@ -824,6 +850,7 @@ class AppStateViewModel(
             dateKey = currentDateKey(),
             followRemovedToday = 0,
             repostRemovedToday = 0,
+            privateVideoToday = 0,
             hourWindowKey = currentHourWindowKey(),
             hourCount = 0
         )

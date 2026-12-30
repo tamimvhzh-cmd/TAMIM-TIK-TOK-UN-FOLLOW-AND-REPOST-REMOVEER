@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Brightness3
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RepeatOn
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Sync
@@ -135,6 +136,7 @@ fun HistoryScreen(
                     LogActionType.PAUSE -> Icons.Rounded.History to WarningCoral
                     LogActionType.REPOST_REMOVE -> Icons.Rounded.RepeatOn to PearlPinkGlint
                     LogActionType.REPOST_SYNC -> Icons.Rounded.RepeatOn to AuroraViolet
+                    LogActionType.VIDEO_PRIVATE -> Icons.Rounded.Lock to RamadanGold
                 }
                 Surface(
                     shape = RoundedCornerShape(16.dp),

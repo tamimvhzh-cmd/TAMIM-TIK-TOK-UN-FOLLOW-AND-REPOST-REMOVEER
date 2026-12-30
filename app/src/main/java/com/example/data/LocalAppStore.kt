@@ -13,6 +13,7 @@ data class ConnectedTikTokAccount(
     val avatarUrl: String = "",
     val totalFollowing: Int = 0,
     val totalReposts: Int = 0,
+    val totalPublicVideos: Int = 0,
     val lastSyncedAt: Long = 0L
 )
 
@@ -21,6 +22,7 @@ data class LocalAdminConfig(
     val ramadanDailyLimit: Int = 20,
     val ramadanModeEnabled: Boolean = false,
     val repostDailyLimit: Int = 500,
+    val privateVideoDailyLimit: Int = 5000,
     val maxPerHour: Int = 5000,
     val actionDelaySeconds: Int = 10,
     val autoActionDelayMs: Int = 165,
@@ -38,6 +40,7 @@ data class DailyCounters(
     val dateKey: String = currentDateKey(),
     val followRemovedToday: Int = 0,
     val repostRemovedToday: Int = 0,
+    val privateVideoToday: Int = 0,
     val hourWindowKey: String = currentHourWindowKey(),
     val hourCount: Int = 0
 ) {
@@ -47,6 +50,9 @@ data class DailyCounters(
     val effectiveRepostToday: Int
         get() = if (dateKey == currentDateKey()) repostRemovedToday else 0
 
+    val effectivePrivateVideoToday: Int
+        get() = if (dateKey == currentDateKey()) privateVideoToday else 0
+
     val effectiveHourCount: Int
         get() = if (hourWindowKey == currentHourWindowKey()) hourCount else 0
 
@@ -55,6 +61,9 @@ data class DailyCounters(
 
     fun remainingRepostToday(config: LocalAdminConfig): Int =
         (config.repostDailyLimit - effectiveRepostToday).coerceAtLeast(0)
+
+    fun remainingPrivateVideoToday(config: LocalAdminConfig): Int =
+        (config.privateVideoDailyLimit - effectivePrivateVideoToday).coerceAtLeast(0)
 
     fun remainingThisHour(config: LocalAdminConfig): Int =
         (config.maxPerHour - effectiveHourCount).coerceAtLeast(0)
@@ -87,6 +96,7 @@ class LocalAppStore(context: Context) {
         avatarUrl = prefs.getString(KEY_TT_AVATAR, "").orEmpty(),
         totalFollowing = prefs.getInt(KEY_TT_TOTAL_FOLLOWING, 0).coerceAtLeast(0),
         totalReposts = prefs.getInt(KEY_TT_TOTAL_REPOSTS, 0).coerceAtLeast(0),
+        totalPublicVideos = prefs.getInt(KEY_TT_TOTAL_VIDEOS, 0).coerceAtLeast(0),
         lastSyncedAt = prefs.getLong(KEY_TT_LAST_SYNC, 0L)
     )
 
@@ -98,6 +108,7 @@ class LocalAppStore(context: Context) {
             .putString(KEY_TT_AVATAR, account.avatarUrl.take(500))
             .putInt(KEY_TT_TOTAL_FOLLOWING, account.totalFollowing.coerceAtLeast(0))
             .putInt(KEY_TT_TOTAL_REPOSTS, account.totalReposts.coerceAtLeast(0))
+            .putInt(KEY_TT_TOTAL_VIDEOS, account.totalPublicVideos.coerceAtLeast(0))
             .putLong(KEY_TT_LAST_SYNC, account.lastSyncedAt)
             .apply()
     }
@@ -110,6 +121,7 @@ class LocalAppStore(context: Context) {
             .putString(KEY_TT_AVATAR, "")
             .putInt(KEY_TT_TOTAL_FOLLOWING, 0)
             .putInt(KEY_TT_TOTAL_REPOSTS, 0)
+            .putInt(KEY_TT_TOTAL_VIDEOS, 0)
             .putLong(KEY_TT_LAST_SYNC, 0L)
             .remove(KEY_FOLLOWING_LIST)
             .remove(KEY_REPOST_LIST)
@@ -121,6 +133,7 @@ class LocalAppStore(context: Context) {
         ramadanDailyLimit = prefs.getInt(KEY_CFG_RAMADAN, 20).coerceIn(1, 100000),
         ramadanModeEnabled = prefs.getBoolean(KEY_CFG_RAMADAN_ON, false),
         repostDailyLimit = prefs.getInt(KEY_CFG_REPOST, 500).coerceIn(1, 100000),
+        privateVideoDailyLimit = prefs.getInt(KEY_CFG_PRIVATE_LIMIT, 5000).coerceIn(1, 100000),
         maxPerHour = prefs.getInt(KEY_CFG_HOURLY, 5000).coerceIn(1, 100000),
         actionDelaySeconds = prefs.getInt(KEY_CFG_DELAY, 10).coerceIn(1, 300),
         autoActionDelayMs = prefs.getInt(KEY_CFG_AUTO_DELAY_MS, 165).coerceIn(10, 60000),
@@ -137,6 +150,7 @@ class LocalAppStore(context: Context) {
             .putInt(KEY_CFG_RAMADAN, config.ramadanDailyLimit.coerceIn(1, 100000))
             .putBoolean(KEY_CFG_RAMADAN_ON, config.ramadanModeEnabled)
             .putInt(KEY_CFG_REPOST, config.repostDailyLimit.coerceIn(1, 100000))
+            .putInt(KEY_CFG_PRIVATE_LIMIT, config.privateVideoDailyLimit.coerceIn(1, 100000))
             .putInt(KEY_CFG_HOURLY, config.maxPerHour.coerceIn(1, 100000))
             .putInt(KEY_CFG_DELAY, config.actionDelaySeconds.coerceIn(1, 300))
             .putInt(KEY_CFG_AUTO_DELAY_MS, config.autoActionDelayMs.coerceIn(10, 60000))
@@ -165,11 +179,13 @@ class LocalAppStore(context: Context) {
         val storedHour = prefs.getString(KEY_CNT_HOUR_KEY, hour).orEmpty()
         val follow = if (storedDate == today) prefs.getInt(KEY_CNT_FOLLOW, 0) else 0
         val repost = if (storedDate == today) prefs.getInt(KEY_CNT_REPOST, 0) else 0
+        val priv = if (storedDate == today) prefs.getInt(KEY_CNT_PRIVATE, 0) else 0
         val hourCount = if (storedHour == hour) prefs.getInt(KEY_CNT_HOUR_COUNT, 0) else 0
         return DailyCounters(
             dateKey = today,
             followRemovedToday = follow,
             repostRemovedToday = repost,
+            privateVideoToday = priv,
             hourWindowKey = hour,
             hourCount = hourCount
         )
@@ -180,6 +196,7 @@ class LocalAppStore(context: Context) {
             .putString(KEY_CNT_DATE, counters.dateKey)
             .putInt(KEY_CNT_FOLLOW, counters.followRemovedToday.coerceAtLeast(0))
             .putInt(KEY_CNT_REPOST, counters.repostRemovedToday.coerceAtLeast(0))
+            .putInt(KEY_CNT_PRIVATE, counters.privateVideoToday.coerceAtLeast(0))
             .putString(KEY_CNT_HOUR_KEY, counters.hourWindowKey)
             .putInt(KEY_CNT_HOUR_COUNT, counters.hourCount.coerceAtLeast(0))
             .apply()
@@ -342,6 +359,7 @@ class LocalAppStore(context: Context) {
         private const val KEY_TT_AVATAR = "tt_avatar"
         private const val KEY_TT_TOTAL_FOLLOWING = "tt_total_following"
         private const val KEY_TT_TOTAL_REPOSTS = "tt_total_reposts"
+        private const val KEY_TT_TOTAL_VIDEOS = "tt_total_videos"
         private const val KEY_TT_LAST_SYNC = "tt_last_sync"
 
         private const val CURRENT_CFG_VERSION = 5
@@ -350,6 +368,7 @@ class LocalAppStore(context: Context) {
         private const val KEY_CFG_RAMADAN = "cfg_ramadan"
         private const val KEY_CFG_RAMADAN_ON = "cfg_ramadan_on"
         private const val KEY_CFG_REPOST = "cfg_repost"
+        private const val KEY_CFG_PRIVATE_LIMIT = "cfg_private_limit"
         private const val KEY_CFG_HOURLY = "cfg_hourly"
         private const val KEY_CFG_DELAY = "cfg_delay"
         private const val KEY_CFG_AUTO_DELAY_MS = "cfg_auto_delay_ms"
@@ -359,6 +378,7 @@ class LocalAppStore(context: Context) {
         private const val KEY_CNT_DATE = "cnt_date"
         private const val KEY_CNT_FOLLOW = "cnt_follow"
         private const val KEY_CNT_REPOST = "cnt_repost"
+        private const val KEY_CNT_PRIVATE = "cnt_private"
         private const val KEY_CNT_HOUR_KEY = "cnt_hour_key"
         private const val KEY_CNT_HOUR_COUNT = "cnt_hour_count"
 
